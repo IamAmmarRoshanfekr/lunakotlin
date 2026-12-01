@@ -17,7 +17,6 @@ import com.luna.vpn.ui.LunaViewModel
 import com.luna.vpn.ui.theme.LunaTheme
 import android.provider.OpenableColumns
 import com.luna.vpn.core.VpnCoreType
-
 class MainActivity : ComponentActivity() {
 
     private val viewModel: LunaViewModel by viewModels()
