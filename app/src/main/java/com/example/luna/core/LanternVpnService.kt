@@ -14,28 +14,18 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.util.concurrent.atomic.AtomicBoolean
+
+data class LanternLiveServer(
+    val tag: String,
+    val type: String,
+    val location: String
+)
 
 class LanternVpnService : VpnService() {
 
     companion object {
-        fun fetchAvailableServers(configDir: String): List<Pair<String, String>> {
-            if (!isNativeBridgePresent()) return emptyList()
-            return try {
-                val bridgeClass = Class.forName("lanternbridge.Lanternbridge")
-                val method = bridgeClass.getMethod("getServers", String::class.java)
-                val rawJson = method.invoke(null, configDir) as? String ?: "[]"
-                val arr = org.json.JSONArray(rawJson)
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.getJSONObject(i)
-                        add(obj.getString("tag") to obj.optString("location", obj.getString("tag")))
-                    }
-                }
-            } catch (_: Exception) {
-                emptyList()
-            }
-        }
         const val ACTION_CONNECT = "com.luna.vpn.LANTERN_CONNECT"
         const val ACTION_DISCONNECT = "com.luna.vpn.LANTERN_DISCONNECT"
         const val EXTRA_CONFIG = "extra_config"
@@ -52,6 +42,44 @@ class LanternVpnService : VpnService() {
                 true
             } catch (_: ClassNotFoundException) {
                 false
+            }
+        }
+
+        /** True only when lantern-core.aar was rebuilt with getlantern/radiance inside. */
+        fun hasRadianceCore(): Boolean {
+            return try {
+                val cls = Class.forName("lanternbridge.Lanternbridge")
+                cls.getMethod("getServers", String::class.java)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun fetchAvailableServers(configDir: String): List<LanternLiveServer> {
+            if (!hasRadianceCore()) return emptyList()
+            return try {
+                val bridgeClass = Class.forName("lanternbridge.Lanternbridge")
+                val method = bridgeClass.getMethod("getServers", String::class.java)
+                val rawJson = method.invoke(null, configDir) as? String ?: "[]"
+                val arr = JSONArray(rawJson)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val tag = obj.optString("tag")
+                        if (tag.isNotBlank()) {
+                            add(
+                                LanternLiveServer(
+                                    tag = tag,
+                                    type = obj.optString("type", "lantern"),
+                                    location = obj.optString("location", tag)
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
             }
         }
     }
@@ -78,7 +106,20 @@ class LanternVpnService : VpnService() {
 
         if (!isNativeBridgePresent()) {
             serviceError.value =
-                "Lantern core binary (lantern-core.aar) is not in app/libs/ yet."
+                "lantern-core.aar is missing from app/libs/."
+            serviceState.value = VpnState.ERROR
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+
+        val trimmed = config.trim()
+        val isCustomExternalProxy = trimmed.startsWith("proxy=") &&
+                !trimmed.endsWith("127.0.0.1:8787")
+
+        if (!hasRadianceCore() && !isCustomExternalProxy) {
+            serviceError.value =
+                "Your app/libs/lantern-core.aar is still the old tun2socks-only build (no Lantern Radiance engine inside). Rebuild lantern-core.aar with radiance to connect to free servers."
             serviceState.value = VpnState.ERROR
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -94,7 +135,6 @@ class LanternVpnService : VpnService() {
             var detachedFd = -1
             var handedToGo = false
             try {
-                // Stop any previous Go bridge session before opening a new TUN
                 if (bridgeRunning.compareAndSet(true, false)) {
                     runCatching { stopNativeBridge() }
                 }
@@ -111,8 +151,6 @@ class LanternVpnService : VpnService() {
                 val pfd = builder.establish()
                     ?: throw IllegalStateException("Failed to establish Android VPN TUN interface")
 
-                // CRITICAL: detachFd() hands ownership to Go/tun2socks so Android fdsan
-                // does NOT kill the app with SIGABRT when Go closes the FD on stop().
                 detachedFd = pfd.detachFd()
                 val configDir = filesDir.absolutePath
 
@@ -123,7 +161,7 @@ class LanternVpnService : VpnService() {
                     String::class.java,
                     String::class.java
                 )
-                startMethod.invoke(null, detachedFd.toLong(), configDir, config)
+                startMethod.invoke(null, detachedFd.toLong(), configDir, trimmed.ifBlank { "auto" })
 
                 handedToGo = true
                 bridgeRunning.set(true)
@@ -134,7 +172,6 @@ class LanternVpnService : VpnService() {
                     nm.notify(NOTIFICATION_ID, buildNotification("Connected via Lantern"))
                 }
             } catch (e: Exception) {
-                // Only close the FD ourselves if Go never took ownership
                 if (!handedToGo && detachedFd >= 0) {
                     runCatching { ParcelFileDescriptor.adoptFd(detachedFd).close() }
                 }

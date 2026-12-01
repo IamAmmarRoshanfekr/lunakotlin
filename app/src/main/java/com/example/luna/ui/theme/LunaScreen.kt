@@ -1,42 +1,31 @@
 package com.luna.vpn.ui
-import androidx.compose.animation.animateColorAsState
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.FileOpen
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.NightlightRound
-import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Router
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -45,38 +34,55 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.luna.vpn.core.TrafficStats
 import com.luna.vpn.core.VpnCoreType
 import com.luna.vpn.core.VpnProfile
 import com.luna.vpn.core.VpnState
 import com.luna.vpn.ui.theme.*
-import kotlinx.coroutines.launch
-
-private enum class BottomTab(val label: String, val icon: ImageVector) {
-    HUB("Hub", Icons.Default.GridView),
-    PROFILES("Profiles", Icons.Default.Folder),
-    CORES("Cores", Icons.Default.Tune)
-}
 
 private data class CoreTileItem(
     val id: String,
     val name: String,
     val subtitle: String,
+    val description: String,
     val icon: ImageVector,
     val accentColor: Color,
-    val coreType: VpnCoreType? = null // null = upcoming core
+    val coreType: VpnCoreType? = null
 )
 
 private val lunaCoreCatalog = listOf(
-    CoreTileItem("wg", "WireGuard", "Fast UDP", Icons.Default.Bolt, Color(0xFFE53955), VpnCoreType.WIREGUARD),
-    CoreTileItem("lantern", "Lantern", "Go Core", Icons.Default.Lightbulb, Color(0xFF00C2D1), VpnCoreType.LANTERN),
-    CoreTileItem("warp", "WARP", "Cloudflare", Icons.Default.Layers, Color(0xFFFF8A2B)),
-    CoreTileItem("psiphon", "Psiphon", "Obfuscated", Icons.Default.Security, Color(0xFFFF5252)),
-    CoreTileItem("tor", "Tor", "Onion Net", Icons.Default.Public, Color(0xFF9C5BFF)),
-    CoreTileItem("singbox", "Sing-Box", "Universal", Icons.Default.Hub, Color(0xFF38BDF8)),
-    CoreTileItem("xray", "Xray", "VLESS/VMess", Icons.Default.Router, Color(0xFF6366F1)),
-    CoreTileItem("masque", "MASQUE", "HTTP/3", Icons.Default.Dns, Color(0xFF3B82F6)),
-    CoreTileItem("geph", "Geph", "Anti-DPI", Icons.Default.Cloud, Color(0xFF2DD4BF))
+    CoreTileItem(
+        id = "lantern",
+        name = "Lantern",
+        subtitle = "Auto & Free Countries",
+        description = "Censorship-resistant Radiance Go engine with smart Auto routing and global free servers.",
+        icon = Icons.Default.Lightbulb,
+        accentColor = Color(0xFF00D6B9),
+        coreType = VpnCoreType.LANTERN
+    ),
+    CoreTileItem(
+        id = "wg",
+        name = "WireGuard",
+        subtitle = "Fast .conf UDP Tunnel",
+        description = "Modern high-speed encrypted UDP VPN. Import .conf files or paste configs directly.",
+        icon = Icons.Default.Bolt,
+        accentColor = Color(0xFFE53955),
+        coreType = VpnCoreType.WIREGUARD
+    ),
+    CoreTileItem("warp", "WARP", "Cloudflare", "Fast Cloudflare WireGuard edge network.", Icons.Default.Layers, Color(0xFFFF8A2B)),
+    CoreTileItem("psiphon", "Psiphon", "Obfuscated", "Multi-protocol SSH/VPN circumvention.", Icons.Default.Security, Color(0xFFFF5252)),
+    CoreTileItem("tor", "Tor", "Onion Net", "Multi-hop anonymous Onion routing.", Icons.Default.Public, Color(0xFF9C5BFF)),
+    CoreTileItem("singbox", "Sing-Box", "Universal", "All-in-one proxy platform (VLESS, Hysteria2, TUIC).", Icons.Default.Hub, Color(0xFF38BDF8)),
+    CoreTileItem("xray", "Xray", "VLESS / REALITY", "Advanced anti-DPI XTLS REALITY core.", Icons.Default.Router, Color(0xFF6366F1)),
+    CoreTileItem("masque", "MASQUE", "HTTP/3 QUIC", "Next-gen HTTP/3 proxying over QUIC.", Icons.Default.Dns, Color(0xFF3B82F6))
 )
+
+private sealed interface LunaRoute {
+    data object Hub : LunaRoute
+    data object Lantern : LunaRoute
+    data object WireGuard : LunaRoute
+    data class Upcoming(val item: CoreTileItem) : LunaRoute
+}
 
 @Composable
 fun LunaScreen(
@@ -93,12 +99,17 @@ fun LunaScreen(
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
     val isFetchingUrl by viewModel.isFetchingUrl.collectAsStateWithLifecycle()
 
-    var currentTab by remember { mutableStateOf(BottomTab.HUB) }
-    var filterIndex by remember { mutableIntStateOf(0) } // 0 = All, 1 = Ready, 2 = Upcoming
-    var showAddDialog by remember { mutableStateOf(false) }
+    val lanternLocations by viewModel.lanternLocations.collectAsStateWithLifecycle()
+    val selectedLanternLocationId by viewModel.selectedLanternLocationId.collectAsStateWithLifecycle()
+    val isRefreshingLantern by viewModel.isRefreshingLantern.collectAsStateWithLifecycle()
 
+    var currentRoute by remember { mutableStateOf<LunaRoute>(LunaRoute.Hub) }
+    var showAddDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
-    val coroutineScope = rememberCoroutineScope()
+
+    BackHandler(enabled = currentRoute != LunaRoute.Hub) {
+        currentRoute = LunaRoute.Hub
+    }
 
     LaunchedEffect(uiMessage) {
         uiMessage?.let {
@@ -107,22 +118,21 @@ fun LunaScreen(
         }
     }
 
-    val activeProfile = remember(profiles, selectedProfileId) {
-        profiles.firstOrNull { it.id == selectedProfileId }
+    val backgroundBrush = when (currentRoute) {
+        LunaRoute.Lantern -> Brush.verticalGradient(
+            listOf(Color(0xFF061A1E), Color(0xFF0A1420), Color(0xFF070A12))
+        )
+        LunaRoute.WireGuard -> Brush.verticalGradient(
+            listOf(Color(0xFF1A0A12), Color(0xFF120C1E), Color(0xFF090B14))
+        )
+        else -> Brush.verticalGradient(
+            listOf(LunaBgTop, LunaBgBottom, Color(0xFF090B14))
+        )
     }
-
-    val backgroundBrush = Brush.verticalGradient(
-        colors = listOf(LunaBgTop, LunaBgBottom, Color(0xFF090B14))
-    )
 
     Scaffold(
         containerColor = Color.Transparent,
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.padding(bottom = 84.dp)
-            )
-        }
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
     ) { padding ->
         Box(
             modifier = Modifier
@@ -130,135 +140,106 @@ fun LunaScreen(
                 .background(backgroundBrush)
                 .padding(padding)
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Top Lunar Status Bar
-                LunaTopBar(
-                    rxBytes = stats.rxBytes,
-                    txBytes = stats.txBytes,
-                    onPickFile = onPickConfigFile,
-                    onAddClick = { showAddDialog = true }
+            when (val route = currentRoute) {
+                LunaRoute.Hub -> LunaHubPage(
+                    selectedCore = selectedCore,
+                    vpnState = vpnState,
+                    stats = stats,
+                    isCoreAvailable = { viewModel.vpnManager.isCoreAvailable(it) },
+                    onOpenCore = { item ->
+                        when (item.coreType) {
+                            VpnCoreType.LANTERN -> {
+                                viewModel.selectCore(VpnCoreType.LANTERN)
+                                currentRoute = LunaRoute.Lantern
+                            }
+                            VpnCoreType.WIREGUARD -> {
+                                viewModel.selectCore(VpnCoreType.WIREGUARD)
+                                currentRoute = LunaRoute.WireGuard
+                            }
+                            null -> currentRoute = LunaRoute.Upcoming(item)
+                        }
+                    },
+                    onQuickDisconnect = onRequestConnect
                 )
 
-                // Tab Content
-                Box(modifier = Modifier.weight(1f)) {
-                    when (currentTab) {
-                        BottomTab.HUB -> HubTabContent(
-                            selectedCore = selectedCore,
-                            activeProfile = activeProfile,
-                            vpnState = vpnState,
-                            coreError = coreError,
-                            filterIndex = filterIndex,
-                            onFilterChange = { filterIndex = it },
-                            isCoreAvailable = { viewModel.vpnManager.isCoreAvailable(it) },
-                            onRequestConnect = onRequestConnect,
-                            onOpenProfiles = { currentTab = BottomTab.PROFILES },
-                            onTileClick = { item ->
-                                if (item.coreType != null) {
-                                    viewModel.selectCore(item.coreType)
-                                } else {
-                                    coroutineScope.launch {
-                                        snackbarHostState.showSnackbar(
-                                            "${item.name} core will be added next!"
-                                        )
-                                    }
-                                }
-                            }
-                        )
+                LunaRoute.Lantern -> LanternVpnPage(
+                    vpnState = if (selectedCore == VpnCoreType.LANTERN) vpnState else VpnState.DISCONNECTED,
+                    coreError = if (selectedCore == VpnCoreType.LANTERN) coreError else null,
+                    hasRadiance = viewModel.hasLanternRadianceCore(),
+                    locations = lanternLocations,
+                    selectedLocationId = selectedLanternLocationId,
+                    isRefreshing = isRefreshingLantern,
+                    onBack = { currentRoute = LunaRoute.Hub },
+                    onToggleConnect = {
+                        viewModel.selectCore(VpnCoreType.LANTERN)
+                        onRequestConnect()
+                    },
+                    onSelectLocation = { viewModel.selectLanternLocation(it) },
+                    onRefreshServers = { viewModel.refreshLanternFreeServers() }
+                )
 
-                        BottomTab.PROFILES -> ProfilesTabContent(
-                            selectedCore = selectedCore,
-                            profiles = profiles.filter { it.coreType == selectedCore },
-                            selectedProfileId = selectedProfileId,
-                            onSelectCore = { viewModel.selectCore(it) },
-                            onSelectProfile = { viewModel.selectProfile(it) },
-                            onDeleteProfile = { viewModel.deleteProfile(it) },
-                            onAddClick = { showAddDialog = true },
-                            onImportFile = onPickConfigFile
-                        )
+                LunaRoute.WireGuard -> WireGuardVpnPage(
+                    vpnState = if (selectedCore == VpnCoreType.WIREGUARD) vpnState else VpnState.DISCONNECTED,
+                    stats = if (selectedCore == VpnCoreType.WIREGUARD) stats else TrafficStats(),
+                    coreError = if (selectedCore == VpnCoreType.WIREGUARD) coreError else null,
+                    profiles = profiles.filter { it.coreType == VpnCoreType.WIREGUARD },
+                    selectedProfileId = selectedProfileId,
+                    onBack = { currentRoute = LunaRoute.Hub },
+                    onToggleConnect = {
+                        viewModel.selectCore(VpnCoreType.WIREGUARD)
+                        onRequestConnect()
+                    },
+                    onSelectProfile = { viewModel.selectProfile(it) },
+                    onDeleteProfile = { viewModel.deleteProfile(it) },
+                    onImportFile = onPickConfigFile,
+                    onAddManualOrUrl = { showAddDialog = true }
+                )
 
-                        BottomTab.CORES -> CoresStatusTabContent(
-                            isCoreAvailable = { viewModel.vpnManager.isCoreAvailable(it) },
-                            selectedCore = selectedCore,
-                            onSelectCore = {
-                                viewModel.selectCore(it)
-                                currentTab = BottomTab.HUB
-                            }
-                        )
-                    }
-                }
+                is LunaRoute.Upcoming -> UpcomingCorePage(
+                    item = route.item,
+                    onBack = { currentRoute = LunaRoute.Hub }
+                )
             }
-
-            // Floating Lunar Pill Dock at Bottom
-            LunaFloatingDock(
-                currentTab = currentTab,
-                onTabSelected = { currentTab = it },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 24.dp, vertical = 14.dp)
-            )
         }
     }
 
     if (showAddDialog) {
         AddConfigDialog(
-            coreType = selectedCore,
+            coreType = VpnCoreType.WIREGUARD,
             isLoading = isFetchingUrl,
             onDismiss = { showAddDialog = false },
             onAddManual = { name, conf ->
-                viewModel.addManualProfile(name, selectedCore, conf)
+                viewModel.addManualProfile(name, VpnCoreType.WIREGUARD, conf)
                 showAddDialog = false
             },
             onImportUrl = { name, url ->
-                viewModel.importProfileFromUrl(name, selectedCore, url)
+                viewModel.importProfileFromUrl(name, VpnCoreType.WIREGUARD, url)
                 showAddDialog = false
             }
         )
     }
 }
 
-@Composable
-private fun LunaTopBar(
-    rxBytes: Long,
-    txBytes: Long,
-    onPickFile: () -> Unit,
-    onAddClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        // Left: Luna Brand Pill
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(LunaGlass)
-                .border(1.dp, LunaBorder, RoundedCornerShape(50))
-                .padding(horizontal = 12.dp, vertical = 7.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.NightlightRound,
-                contentDescription = null,
-                tint = LunaCyan,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "LUNA",
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 2.sp,
-                fontSize = 13.sp,
-                color = Color.White
-            )
-        }
+/* =========================== HUB PAGE =========================== */
 
-        // Right: Live Traffic Counters + Quick Import
+@Composable
+private fun LunaHubPage(
+    selectedCore: VpnCoreType,
+    vpnState: VpnState,
+    stats: TrafficStats,
+    isCoreAvailable: (VpnCoreType) -> Boolean,
+    onOpenCore: (CoreTileItem) -> Unit,
+    onQuickDisconnect: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 18.dp, vertical = 14.dp)
+    ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -266,226 +247,125 @@ private fun LunaTopBar(
                     .clip(RoundedCornerShape(50))
                     .background(LunaGlass)
                     .border(1.dp, LunaBorder, RoundedCornerShape(50))
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
-                Icon(Icons.Default.ArrowDownward, null, tint = LunaCyan, modifier = Modifier.size(13.dp))
-                Spacer(Modifier.width(2.dp))
-                Text(formatBytesShort(rxBytes), fontSize = 11.sp, color = Color.White)
-                Spacer(Modifier.width(8.dp))
-                Icon(Icons.Default.ArrowUpward, null, tint = LunaAccent, modifier = Modifier.size(13.dp))
-                Spacer(Modifier.width(2.dp))
-                Text(formatBytesShort(txBytes), fontSize = 11.sp, color = Color.White)
+                Icon(Icons.Default.NightlightRound, null, tint = LunaCyan, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("LUNA VPN", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
             }
-
-            IconButton(
-                onClick = onPickFile,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(LunaGlass)
-                    .border(1.dp, LunaBorder, CircleShape)
-            ) {
-                Icon(Icons.Default.FileOpen, contentDescription = "Import .conf", tint = LunaCyan, modifier = Modifier.size(16.dp))
-            }
-
-            IconButton(
-                onClick = onAddClick,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(LunaAccent.copy(alpha = 0.25f))
-                    .border(1.dp, LunaAccent, CircleShape)
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Add Config", tint = Color.White, modifier = Modifier.size(18.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun HubTabContent(
-    selectedCore: VpnCoreType,
-    activeProfile: VpnProfile?,
-    vpnState: VpnState,
-    coreError: String?,
-    filterIndex: Int,
-    onFilterChange: (Int) -> Unit,
-    isCoreAvailable: (VpnCoreType) -> Boolean,
-    onRequestConnect: () -> Unit,
-    onOpenProfiles: () -> Unit,
-    onTileClick: (CoreTileItem) -> Unit
-) {
-    val activeCatalogItem = remember(selectedCore) {
-        lunaCoreCatalog.firstOrNull { it.coreType == selectedCore } ?: lunaCoreCatalog.first()
-    }
-
-    val filteredCores = remember(filterIndex) {
-        when (filterIndex) {
-            1 -> lunaCoreCatalog.filter { it.coreType != null }
-            2 -> lunaCoreCatalog.filter { it.coreType == null }
-            else -> lunaCoreCatalog
-        }
-    }
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 18.dp),
-        contentPadding = PaddingValues(bottom = 100.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // 1. Hero Quick-Connect Glass Card
-        item {
-            ActiveCoreHeroCard(
-                coreItem = activeCatalogItem,
-                profileName = activeProfile?.name ?: "No profile selected",
-                vpnState = vpnState,
-                isAvailable = isCoreAvailable(selectedCore),
-                errorText = coreError,
-                onConnectClick = onRequestConnect,
-                onManageConfigs = onOpenProfiles
+            Text(
+                text = "Multi-Core Hub",
+                fontSize = 12.sp,
+                color = LunaTextMuted
             )
         }
 
-        // 2. Section Header + Filter Pills
-        item {
+        Spacer(Modifier.height(16.dp))
+
+        // Active tunnel status card
+        if (vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(LunaGreen.copy(alpha = 0.14f))
+                    .border(1.dp, LunaGreen.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                    .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "VPN Cores",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White
-                )
+                Icon(Icons.Default.Shield, null, tint = LunaGreen, modifier = Modifier.size(26.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${selectedCore.displayName} • ${vpnState.name}",
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = "↓ ${formatBytesShort(stats.rxBytes)}   ↑ ${formatBytesShort(stats.txBytes)}",
+                        color = LunaGreen,
+                        fontSize = 12.sp
+                    )
+                }
+                TextButton(onClick = onQuickDisconnect) {
+                    Text("Disconnect", color = LunaRed, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("All", "Active", "Soon").forEachIndexed { idx, label ->
-                        val selected = filterIndex == idx
+        Text(
+            text = "Choose a VPN Core",
+            fontWeight = FontWeight.Bold,
+            fontSize = 20.sp,
+            color = Color.White
+        )
+        Text(
+            text = "Tap any engine to open its dedicated VPN screen",
+            fontSize = 13.sp,
+            color = LunaTextMuted
+        )
+
+        Spacer(Modifier.height(14.dp))
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            items(lunaCoreCatalog) { item ->
+                val ready = item.coreType != null && isCoreAvailable(item.coreType)
+                val isRunning = item.coreType == selectedCore && vpnState == VpnState.CONNECTED
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(LunaGlass)
+                        .border(
+                            width = if (isRunning) 1.5.dp else 1.dp,
+                            color = if (isRunning) LunaGreen else LunaBorder,
+                            shape = RoundedCornerShape(22.dp)
+                        )
+                        .clickable { onOpenCore(item) }
+                        .padding(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (selected) LunaAccent else LunaGlass)
-                                .border(
-                                    1.dp,
-                                    if (selected) LunaAccent else LunaBorder,
-                                    RoundedCornerShape(50)
-                                )
-                                .clickable { onFilterChange(idx) }
-                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(item.accentColor.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = label,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (selected) Color.White else LunaTextMuted
-                            )
+                            Icon(item.icon, null, tint = item.accentColor, modifier = Modifier.size(22.dp))
                         }
+                        Text(
+                            text = when {
+                                isRunning -> "ACTIVE"
+                                ready -> "OPEN"
+                                item.coreType != null -> "SETUP"
+                                else -> "SOON"
+                            },
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = when {
+                                isRunning -> LunaGreen
+                                ready -> item.accentColor
+                                else -> LunaTextMuted
+                            }
+                        )
                     }
-                }
-            }
-        }
-
-        // 3. Original 3-Column Bento Core Grid
-        items(filteredCores.chunked(3)) { rowItems ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                rowItems.forEach { item ->
-                    val isSelected = item.coreType == selectedCore
-                    val statusBadge = when {
-                        item.coreType == null -> "Soon"
-                        isCoreAvailable(item.coreType) -> if (isSelected) "Selected" else "Ready"
-                        else -> "Add AAR"
-                    }
-                    CoreBentoTile(
-                        item = item,
-                        selected = isSelected,
-                        statusText = statusBadge,
-                        onClick = { onTileClick(item) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                // Fill empty slots on last row cleanly
-                repeat(3 - rowItems.size) {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ActiveCoreHeroCard(
-    coreItem: CoreTileItem,
-    profileName: String,
-    vpnState: VpnState,
-    isAvailable: Boolean,
-    errorText: String?,
-    onConnectClick: () -> Unit,
-    onManageConfigs: () -> Unit
-) {
-    val stateColor by animateColorAsState(
-        targetValue = when (vpnState) {
-            VpnState.CONNECTED -> LunaGreen
-            VpnState.CONNECTING, VpnState.DISCONNECTING -> LunaCyan
-            VpnState.ERROR -> LunaRed
-            VpnState.DISCONNECTED -> LunaAccent
-        },
-        label = "heroStateColor"
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(LunaGlassElevated, LunaGlass)
-                )
-            )
-            .border(
-                width = 1.2.dp,
-                color = stateColor.copy(alpha = if (vpnState == VpnState.CONNECTED) 0.85f else 0.4f),
-                shape = RoundedCornerShape(26.dp)
-            )
-            .padding(18.dp)
-    ) {
-        // Top Row: Core Badge + Status Pill
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(coreItem.accentColor.copy(alpha = 0.2f))
-                        .border(1.dp, coreItem.accentColor.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                ) {
-                    Icon(
-                        imageVector = coreItem.icon,
-                        contentDescription = null,
-                        tint = coreItem.accentColor,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Column {
+                    Spacer(Modifier.height(14.dp))
+                    Text(item.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
+                    Spacer(Modifier.height(3.dp))
                     Text(
-                        text = coreItem.name,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    Text(
-                        text = profileName,
+                        text = item.subtitle,
                         fontSize = 12.sp,
                         color = LunaTextMuted,
                         maxLines = 1,
@@ -493,301 +373,498 @@ private fun ActiveCoreHeroCard(
                     )
                 }
             }
-
-            // Status Pill
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(stateColor.copy(alpha = 0.16f))
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(stateColor)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = when (vpnState) {
-                        VpnState.CONNECTED -> "On"
-                        VpnState.CONNECTING -> "Connecting"
-                        VpnState.DISCONNECTING -> "Stopping"
-                        VpnState.ERROR -> "Error"
-                        VpnState.DISCONNECTED -> "Off"
-                    },
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = stateColor
-                )
-            }
         }
+    }
+}
 
-        Spacer(Modifier.height(16.dp))
+/* =========================== REDESIGNED LANTERN PAGE =========================== */
 
-        // Middle Row: Description + Big Glowing Power Ring
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 14.dp)) {
-                Text(
-                    text = when {
-                        !isAvailable -> "Add lantern-core.aar in app/libs/ to activate this core."
-                        vpnState == VpnState.CONNECTED -> "Tunnel is active and routing traffic securely."
-                        else -> "Tap the power ring to connect via ${coreItem.name}."
-                    },
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = LunaTextMuted
-                )
+@Composable
+private fun LanternVpnPage(
+    vpnState: VpnState,
+    coreError: String?,
+    hasRadiance: Boolean,
+    locations: List<LanternLocationItem>,
+    selectedLocationId: String,
+    isRefreshing: Boolean,
+    onBack: () -> Unit,
+    onToggleConnect: () -> Unit,
+    onSelectLocation: (LanternLocationItem) -> Unit,
+    onRefreshServers: () -> Unit
+) {
+    val lanternTeal = Color(0xFF00D6B9)
+    val lanternGold = Color(0xFFFFCA58)
 
-                Spacer(Modifier.height(12.dp))
+    val selectedLocation = remember(locations, selectedLocationId) {
+        locations.firstOrNull { it.id == selectedLocationId } ?: locations.first()
+    }
+    val autoLocation = locations.firstOrNull { it.isAuto }
+    val countryLocations = locations.filterNot { it.isAuto }
 
-                // Quick Config Switcher Pill
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+    val pulseTransition = rememberInfiniteTransition(label = "lanternPulse")
+    val pulseScale by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = if (vpnState == VpnState.CONNECTING || vpnState == VpnState.CONNECTED) 1.12f else 1.02f,
+        animationSpec = infiniteRepeatable(tween(1200), RepeatMode.Reverse),
+        label = "pulse"
+    )
+
+    val statusColor = when (vpnState) {
+        VpnState.CONNECTED -> lanternTeal
+        VpnState.CONNECTING, VpnState.DISCONNECTING -> lanternGold
+        VpnState.ERROR -> LunaRed
+        VpnState.DISCONNECTED -> Color(0xFF6E8696)
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 18.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Top App Bar
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(LunaBgTop.copy(alpha = 0.65f))
-                        .border(1.dp, LunaBorder, RoundedCornerShape(10.dp))
-                        .clickable { onManageConfigs() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Icon(Icons.Default.Folder, null, tint = LunaCyan, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Manage Configs", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Medium)
-                }
-            }
-
-            // Glowing Power Button
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(76.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(stateColor.copy(alpha = 0.35f), LunaBgTop)
-                            )
-                        )
-                        .border(2.5.dp, stateColor, CircleShape)
-                        .clickable { onConnectClick() }
+                        .background(Color(0xFF10242B))
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.PowerSettingsNew,
-                        contentDescription = "Connect",
-                        tint = if (vpnState == VpnState.CONNECTED) LunaGreen else Color.White,
-                        modifier = Modifier.size(34.dp)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Lantern", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
+                    Text(
+                        text = if (hasRadiance) "Radiance Free Core Ready" else "Old AAR detected — rebuild needed",
+                        fontSize = 11.sp,
+                        color = if (hasRadiance) lanternTeal else lanternGold
                     )
                 }
-                Spacer(Modifier.height(6.dp))
+                IconButton(
+                    onClick = onRefreshServers,
+                    enabled = !isRefreshing,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF10242B))
+                ) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = lanternTeal
+                        )
+                    } else {
+                        Icon(Icons.Default.Refresh, "Refresh Free Servers", tint = lanternTeal)
+                    }
+                }
+            }
+        }
+
+        // Rebuild warning banner if AAR is still old tun2socks-only
+        if (!hasRadiance) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(lanternGold.copy(alpha = 0.14f))
+                        .border(1.dp, lanternGold.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(Icons.Default.Warning, null, tint = lanternGold, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Your current lantern-core.aar only has tun2socks (no Radiance engine). Rebuild & replace app/libs/lantern-core.aar so free servers can connect.",
+                        fontSize = 12.sp,
+                        color = Color(0xFFFFE7B3)
+                    )
+                }
+            }
+        }
+
+        // Hero Glowing Power Orb
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(Color(0xFF0D2028))
+                    .border(1.dp, statusColor.copy(alpha = 0.35f), RoundedCornerShape(28.dp))
+                    .padding(vertical = 28.dp, horizontal = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(156.dp)
+                            .scale(pulseScale)
+                            .clip(CircleShape)
+                            .background(statusColor.copy(alpha = 0.14f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(124.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(statusColor.copy(alpha = 0.38f), Color(0xFF08161C))
+                                )
+                            )
+                            .border(2.5.dp, statusColor, CircleShape)
+                            .clickable { onToggleConnect() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PowerSettingsNew,
+                            contentDescription = "Connect Lantern",
+                            tint = Color.White,
+                            modifier = Modifier.size(50.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+
                 Text(
-                    text = if (vpnState == VpnState.CONNECTED) "Disconnect" else "Connect",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = stateColor
+                    text = when (vpnState) {
+                        VpnState.CONNECTED -> "Protected by Lantern"
+                        VpnState.CONNECTING -> "Finding Free Route..."
+                        VpnState.DISCONNECTING -> "Disconnecting..."
+                        VpnState.ERROR -> "Connection Failed"
+                        VpnState.DISCONNECTED -> "Tap to Connect"
+                    },
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = Color.White
+                )
+
+                Spacer(Modifier.height(6.dp))
+
+                Text(
+                    text = "${selectedLocation.flag}  ${selectedLocation.title}",
+                    fontSize = 13.sp,
+                    color = lanternTeal,
+                    fontWeight = FontWeight.Medium
+                )
+
+                if (!coreError.isNullOrBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = coreError,
+                        fontSize = 12.sp,
+                        color = LunaRed
+                    )
+                }
+            }
+        }
+
+        // Auto Fastest Card
+        if (autoLocation != null) {
+            item {
+                val isSelected = autoLocation.id == selectedLocationId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            if (isSelected) lanternTeal.copy(alpha = 0.16f) else Color(0xFF0E1D24)
+                        )
+                        .border(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) lanternTeal else Color(0xFF1E3742),
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                        .clickable { onSelectLocation(autoLocation) }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(autoLocation.flag, fontSize = 26.sp)
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = autoLocation.title,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = Color.White
+                        )
+                        Text(
+                            text = autoLocation.subtitle,
+                            fontSize = 12.sp,
+                            color = Color(0xFF91B6C2)
+                        )
+                    }
+                    if (isSelected) {
+                        Icon(Icons.Default.CheckCircle, null, tint = lanternTeal, modifier = Modifier.size(22.dp))
+                    } else {
+                        Icon(Icons.Default.ChevronRight, null, tint = Color(0xFF5D7B87))
+                    }
+                }
+            }
+        }
+
+        // Countries Header
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Countries & Free Servers",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = Color.White
+                )
+                Text(
+                    text = "${countryLocations.size} locations",
+                    fontSize = 12.sp,
+                    color = Color(0xFF7FA3B0)
                 )
             }
         }
 
-        if (!errorText.isNullOrBlank()) {
-            Spacer(Modifier.height(10.dp))
+        // Country List
+        items(countryLocations, key = { it.id }) { loc ->
+            val isSelected = loc.id == selectedLocationId
             Row(
-                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(LunaRed.copy(alpha = 0.14f))
-                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (isSelected) lanternTeal.copy(alpha = 0.14f) else Color(0xFF0C1A21))
+                    .border(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) lanternTeal else Color(0xFF1A303B),
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                    .clickable { onSelectLocation(loc) }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Default.Warning, null, tint = LunaRed, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(errorText, color = LunaRed, fontSize = 11.sp)
+                Text(loc.flag, fontSize = 24.sp)
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = loc.title,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            color = Color.White
+                        )
+                        if (loc.isLiveNode) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "LIVE",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = lanternTeal
+                            )
+                        }
+                    }
+                    Text(
+                        text = loc.subtitle,
+                        fontSize = 12.sp,
+                        color = Color(0xFF7FA3B0),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (isSelected) {
+                    Icon(Icons.Default.CheckCircle, null, tint = lanternTeal, modifier = Modifier.size(22.dp))
+                } else {
+                    Icon(Icons.Default.RadioButtonUnchecked, null, tint = Color(0xFF3E5A66), modifier = Modifier.size(20.dp))
+                }
             }
         }
     }
 }
 
-@Composable
-private fun CoreBentoTile(
-    item: CoreTileItem,
-    selected: Boolean,
-    statusText: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val isUpcoming = item.coreType == null
-    val borderColor = if (selected) item.accentColor else LunaBorder.copy(alpha = 0.65f)
+/* =========================== DEDICATED WIREGUARD PAGE =========================== */
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(if (selected) LunaGlassElevated else LunaGlass.copy(alpha = 0.85f))
-            .border(if (selected) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(20.dp))
-            .clickable { onClick() }
-            .padding(vertical = 14.dp, horizontal = 8.dp)
+@Composable
+private fun WireGuardVpnPage(
+    vpnState: VpnState,
+    stats: TrafficStats,
+    coreError: String?,
+    profiles: List<VpnProfile>,
+    selectedProfileId: String?,
+    onBack: () -> Unit,
+    onToggleConnect: () -> Unit,
+    onSelectProfile: (VpnProfile) -> Unit,
+    onDeleteProfile: (VpnProfile) -> Unit,
+    onImportFile: () -> Unit,
+    onAddManualOrUrl: () -> Unit
+) {
+    val wgRed = Color(0xFFE53955)
+    val statusColor = when (vpnState) {
+        VpnState.CONNECTED -> LunaGreen
+        VpnState.CONNECTING, VpnState.DISCONNECTING -> LunaAmber
+        VpnState.ERROR -> LunaRed
+        VpnState.DISCONNECTED -> wgRed
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 18.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Custom Tinted Squircle Emblem
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(15.dp))
-                .background(
-                    if (isUpcoming) item.accentColor.copy(alpha = 0.12f)
-                    else item.accentColor.copy(alpha = 0.22f)
-                )
-        ) {
-            Icon(
-                imageVector = item.icon,
-                contentDescription = item.name,
-                tint = if (isUpcoming) item.accentColor.copy(alpha = 0.65f) else item.accentColor,
-                modifier = Modifier.size(24.dp)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(LunaGlass)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("WireGuard", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
+                    Text("Fast UDP Tunnel (.conf)", fontSize = 11.sp, color = LunaTextMuted)
+                }
+                IconButton(onClick = onImportFile) {
+                    Icon(Icons.Default.UploadFile, "Import .conf", tint = LunaCyan)
+                }
+                IconButton(onClick = onAddManualOrUrl) {
+                    Icon(Icons.Default.Add, "Add Config", tint = Color.White)
+                }
+            }
+        }
+
+        // Power + Stats Card
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(LunaGlass)
+                    .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(26.dp))
+                    .padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(110.dp)
+                        .clip(CircleShape)
+                        .background(statusColor.copy(alpha = 0.2f))
+                        .border(2.5.dp, statusColor, CircleShape)
+                        .clickable { onToggleConnect() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Bolt, "Toggle WireGuard", tint = Color.White, modifier = Modifier.size(48.dp))
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Text(vpnState.name, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Color.White)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    Text("↓ ${formatBytesShort(stats.rxBytes)}", color = LunaCyan, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text("↑ ${formatBytesShort(stats.txBytes)}", color = LunaGreen, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+                if (!coreError.isNullOrBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(coreError, fontSize = 12.sp, color = LunaRed)
+                }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onImportFile,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.UploadFile, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import .conf")
+                }
+                Button(
+                    onClick = onAddManualOrUrl,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Paste / URL")
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = "WireGuard Profiles (${profiles.size})",
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                color = Color.White
             )
         }
 
-        Spacer(Modifier.height(9.dp))
-
-        Text(
-            text = item.name,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (isUpcoming) Color.White.copy(alpha = 0.72f) else Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-
-        Spacer(Modifier.height(3.dp))
-
-        Text(
-            text = statusText,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            color = when (statusText) {
-                "Selected" -> LunaCyan
-                "Ready" -> LunaGreen
-                "Add AAR" -> LunaAmber
-                else -> LunaTextMuted
-            }
-        )
-    }
-}
-
-@Composable
-private fun ProfilesTabContent(
-    selectedCore: VpnCoreType,
-    profiles: List<VpnProfile>,
-    selectedProfileId: String?,
-    onSelectCore: (VpnCoreType) -> Unit,
-    onSelectProfile: (VpnProfile) -> Unit,
-    onDeleteProfile: (VpnProfile) -> Unit,
-    onAddClick: () -> Unit,
-    onImportFile: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 18.dp)
-    ) {
-        // Core Filter Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            VpnCoreType.entries.forEach { core ->
-                FilterChip(
-                    selected = core == selectedCore,
-                    onClick = { onSelectCore(core) },
-                    label = { Text(core.displayName) },
-                    modifier = Modifier.weight(1f),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = LunaAccent,
-                        selectedLabelColor = Color.White,
-                        containerColor = LunaGlass
-                    )
-                )
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // Quick Action Buttons
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            OutlinedButton(
-                onClick = onAddClick,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Paste / URL", fontSize = 12.sp)
-            }
-            OutlinedButton(
-                onClick = onImportFile,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Icon(Icons.Default.FileOpen, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Import File", fontSize = 12.sp)
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-
         if (profiles.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxWidth().padding(top = 40.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "No ${selectedCore.displayName} profiles yet.",
-                    color = LunaTextMuted,
-                    fontSize = 13.sp
-                )
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(LunaGlass)
+                        .border(1.dp, LunaBorder, RoundedCornerShape(18.dp))
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No .conf files yet. Tap \"Import .conf\" above.",
+                        color = LunaTextMuted,
+                        fontSize = 13.sp
+                    )
+                }
             }
         } else {
-            LazyColumn(
-                contentPadding = PaddingValues(bottom = 100.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(profiles, key = { it.id }) { profile ->
-                    val isSelected = profile.id == selectedProfileId
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (isSelected) LunaGlassElevated else LunaGlass)
-                            .border(
-                                width = if (isSelected) 1.5.dp else 1.dp,
-                                color = if (isSelected) LunaCyan else LunaBorder,
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            .clickable { onSelectProfile(profile) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(profile.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White)
-                            Text(
-                                text = profile.sourceUrl ?: "Local config",
-                                fontSize = 11.sp,
-                                color = LunaTextMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(onClick = { onDeleteProfile(profile) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = LunaTextMuted)
-                        }
+            items(profiles, key = { it.id }) { profile ->
+                val selected = profile.id == selectedProfileId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(if (selected) wgRed.copy(alpha = 0.16f) else LunaGlass)
+                        .border(
+                            1.dp,
+                            if (selected) wgRed else LunaBorder,
+                            RoundedCornerShape(18.dp)
+                        )
+                        .clickable { onSelectProfile(profile) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(profile.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White)
+                        Text(
+                            text = profile.sourceUrl ?: "Local .conf profile",
+                            fontSize = 12.sp,
+                            color = LunaTextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { onDeleteProfile(profile) }) {
+                        Icon(Icons.Default.Delete, "Delete", tint = LunaTextMuted)
                     }
                 }
             }
@@ -795,115 +872,59 @@ private fun ProfilesTabContent(
     }
 }
 
+/* =========================== UPCOMING CORE PAGE =========================== */
+
 @Composable
-private fun CoresStatusTabContent(
-    isCoreAvailable: (VpnCoreType) -> Boolean,
-    selectedCore: VpnCoreType,
-    onSelectCore: (VpnCoreType) -> Unit
+private fun UpcomingCorePage(
+    item: CoreTileItem,
+    onBack: () -> Unit
 ) {
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 18.dp),
-        contentPadding = PaddingValues(bottom = 100.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(20.dp)
     ) {
-        item {
-            Text(
-                text = "Installed Core Engines",
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
-                color = Color.White
-            )
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(LunaGlass)
+        ) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
         }
-
-        items(VpnCoreType.entries) { core ->
-            val available = isCoreAvailable(core)
-            Row(
+        Spacer(Modifier.height(40.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(26.dp))
+                .background(LunaGlass)
+                .border(1.dp, item.accentColor.copy(alpha = 0.4f), RoundedCornerShape(26.dp))
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(LunaGlass)
-                    .border(
-                        1.dp,
-                        if (core == selectedCore) LunaCyan else LunaBorder,
-                        RoundedCornerShape(18.dp)
-                    )
-                    .clickable { onSelectCore(core) }
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = if (available) Icons.Default.CheckCircle else Icons.Default.Warning,
-                    contentDescription = null,
-                    tint = if (available) LunaGreen else LunaAmber,
-                    modifier = Modifier.size(24.dp)
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(core.displayName, fontWeight = FontWeight.SemiBold, color = Color.White)
-                    Text(
-                        text = if (available) core.subtitle else "Drop lantern-core.aar into app/libs/",
-                        fontSize = 12.sp,
-                        color = LunaTextMuted
-                    )
-                }
-                Text(
-                    text = if (available) "READY" else "MISSING",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (available) LunaGreen else LunaAmber
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LunaFloatingDock(
-    currentTab: BottomTab,
-    onTabSelected: (BottomTab) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(30.dp))
-            .background(LunaGlassElevated.copy(alpha = 0.94f))
-            .border(1.dp, LunaBorder, RoundedCornerShape(30.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        BottomTab.entries.forEach { tab ->
-            val selected = tab == currentTab
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
+                    .size(72.dp)
                     .clip(RoundedCornerShape(22.dp))
-                    .background(if (selected) LunaAccent.copy(alpha = 0.28f) else Color.Transparent)
-                    .clickable { onTabSelected(tab) }
-                    .padding(horizontal = 16.dp, vertical = 9.dp)
+                    .background(item.accentColor.copy(alpha = 0.2f)),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = tab.icon,
-                    contentDescription = tab.label,
-                    tint = if (selected) LunaCyan else LunaTextMuted,
-                    modifier = Modifier.size(20.dp)
-                )
-                if (selected) {
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = tab.label,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White
-                    )
-                }
+                Icon(item.icon, null, tint = item.accentColor, modifier = Modifier.size(36.dp))
             }
+            Spacer(Modifier.height(18.dp))
+            Text(item.name, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = Color.White)
+            Spacer(Modifier.height(6.dp))
+            Text(item.subtitle, fontSize = 13.sp, color = item.accentColor, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(14.dp))
+            Text(item.description, fontSize = 13.sp, color = LunaTextMuted)
+            Spacer(Modifier.height(20.dp))
+            Text("Core Integration Coming Soon", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = LunaAmber)
         }
     }
 }
+
+/* =========================== ADD CONFIG DIALOG =========================== */
 
 @Composable
 private fun AddConfigDialog(
@@ -925,11 +946,7 @@ private fun AddConfigDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = tab == 0,
-                        onClick = { tab = 0 },
-                        label = { Text("Paste Config") }
-                    )
+                    FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Paste Config") })
                     FilterChip(
                         selected = tab == 1,
                         onClick = { tab = 1 },
@@ -937,7 +954,6 @@ private fun AddConfigDialog(
                         label = { Text("From URL") }
                     )
                 }
-
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -945,19 +961,11 @@ private fun AddConfigDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-
                 if (tab == 0) {
                     OutlinedTextField(
                         value = configText,
                         onValueChange = { configText = it },
-                        label = {
-                            Text(
-                                if (coreType == VpnCoreType.WIREGUARD)
-                                    "Paste [Interface] / [Peer] .conf"
-                                else
-                                    "Lantern proxy=127.0.0.1:8787"
-                            )
-                        },
+                        label = { Text("Paste [Interface] / [Peer] .conf") },
                         minLines = 5,
                         maxLines = 8,
                         modifier = Modifier.fillMaxWidth()
