@@ -13,7 +13,6 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class ProfileRepository(context: Context) {
-
     private val prefs = context.getSharedPreferences("luna_profiles", Context.MODE_PRIVATE)
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -23,12 +22,11 @@ class ProfileRepository(context: Context) {
     fun loadProfiles(): List<VpnProfile> {
         val raw = prefs.getString("profiles_json", null)
         if (raw.isNullOrBlank()) {
-            // Default starter Lantern profile so you can test Lantern with one tap once AAR is built
             val defaultLantern = VpnProfile(
                 id = UUID.randomUUID().toString(),
-                name = "Lantern Default (Auto)",
+                name = "Lantern Free (Auto)",
                 coreType = VpnCoreType.LANTERN,
-                configContent = "proxy=127.0.0.1:8787"
+                configContent = "auto"
             )
             saveProfiles(listOf(defaultLantern))
             return listOf(defaultLantern)
@@ -36,22 +34,34 @@ class ProfileRepository(context: Context) {
 
         val array = JSONArray(raw)
         val result = mutableListOf<VpnProfile>()
+        var migrated = false
+
         for (i in 0 until array.length()) {
             val obj = array.getJSONObject(i)
             val core = runCatching {
                 VpnCoreType.valueOf(obj.getString("coreType"))
             }.getOrDefault(VpnCoreType.WIREGUARD)
 
+            var name = obj.getString("name")
+            var content = obj.getString("configContent")
+            if (core == VpnCoreType.LANTERN && content.trim() == "proxy=127.0.0.1:8787") {
+                name = "Lantern Free (Auto)"
+                content = "auto"
+                migrated = true
+            }
+
             result.add(
                 VpnProfile(
                     id = obj.getString("id"),
-                    name = obj.getString("name"),
+                    name = name,
                     coreType = core,
-                    configContent = obj.getString("configContent"),
+                    configContent = content,
                     sourceUrl = obj.optString("sourceUrl").takeIf { it.isNotBlank() }
                 )
             )
         }
+
+        if (migrated) saveProfiles(result)
         return result
     }
 

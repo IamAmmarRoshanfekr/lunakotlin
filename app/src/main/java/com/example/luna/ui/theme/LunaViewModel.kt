@@ -36,6 +36,36 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
         selectDefaultProfileForCore(vpnManager.selectedCoreType.value)
     }
 
+    fun refreshLanternFreeServers() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val dir = getApplication<Application>().filesDir.absolutePath
+            val servers = com.luna.vpn.core.LanternVpnService.fetchAvailableServers(dir)
+            if (servers.isEmpty()) {
+                _uiMessage.value = "No Lantern servers loaded yet — connect Auto first or retry in a few seconds."
+                return@launch
+            }
+            val existingTags = _profiles.value.map { it.configContent }.toSet()
+            val newProfiles = servers
+                .filter { (tag, _) -> "tag=$tag" !in existingTags }
+                .map { (tag, location) ->
+                    VpnProfile(
+                        id = UUID.randomUUID().toString(),
+                        name = "Lantern • $location",
+                        coreType = VpnCoreType.LANTERN,
+                        configContent = "tag=$tag"
+                    )
+                }
+            if (newProfiles.isNotEmpty()) {
+                val updated = _profiles.value + newProfiles
+                _profiles.value = updated
+                repository.saveProfiles(updated)
+                _uiMessage.value = "Loaded ${newProfiles.size} Lantern free servers!"
+            } else {
+                _uiMessage.value = "Lantern free servers are already up to date."
+            }
+        }
+    }
+
     fun selectCore(coreType: VpnCoreType) {
         viewModelScope.launch {
             vpnManager.selectCore(coreType)

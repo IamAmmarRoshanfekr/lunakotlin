@@ -19,6 +19,23 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LanternVpnService : VpnService() {
 
     companion object {
+        fun fetchAvailableServers(configDir: String): List<Pair<String, String>> {
+            if (!isNativeBridgePresent()) return emptyList()
+            return try {
+                val bridgeClass = Class.forName("lanternbridge.Lanternbridge")
+                val method = bridgeClass.getMethod("getServers", String::class.java)
+                val rawJson = method.invoke(null, configDir) as? String ?: "[]"
+                val arr = org.json.JSONArray(rawJson)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        add(obj.getString("tag") to obj.optString("location", obj.getString("tag")))
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
         const val ACTION_CONNECT = "com.luna.vpn.LANTERN_CONNECT"
         const val ACTION_DISCONNECT = "com.luna.vpn.LANTERN_DISCONNECT"
         const val EXTRA_CONFIG = "extra_config"
