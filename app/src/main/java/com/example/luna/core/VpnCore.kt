@@ -4,8 +4,8 @@ import kotlinx.coroutines.flow.StateFlow
 
 enum class VpnCoreType(val displayName: String, val subtitle: String) {
     WIREGUARD("WireGuard", "Fast kernel/Go UDP tunnel"),
-    LANTERN("Lantern", "Censorship-resistant Go core")
-    // Later: XRAY, SINGBOX, PSIPHON, TOR...
+    LANTERN("Lantern", "Censorship-resistant Go core"),
+    FIREFOX("Firefox VPN", "Mozilla Fastly HTTP/2 & HTTP/3")
 }
 
 enum class VpnState {
@@ -25,7 +25,7 @@ data class VpnProfile(
     val id: String,
     val name: String,
     val coreType: VpnCoreType,
-    val configContent: String, // WireGuard .conf text OR Lantern YAML/JSON/proxy config
+    val configContent: String,
     val sourceUrl: String? = null
 )
 
@@ -34,7 +34,6 @@ interface VpnCore {
     val state: StateFlow<VpnState>
     val stats: StateFlow<TrafficStats>
     val lastError: StateFlow<String?>
-
     fun isAvailable(): Boolean = true
     suspend fun connect(profile: VpnProfile)
     suspend fun disconnect()

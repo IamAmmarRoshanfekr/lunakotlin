@@ -15,7 +15,8 @@ class VpnManager(context: Context) {
 
     private val cores: Map<VpnCoreType, VpnCore> = mapOf(
         VpnCoreType.WIREGUARD to WireGuardCore(context),
-        VpnCoreType.LANTERN to LanternCore(context)
+        VpnCoreType.LANTERN to LanternCore(context),
+        VpnCoreType.FIREFOX to FirefoxCore(context)
     )
 
     private val _selectedCoreType = MutableStateFlow(VpnCoreType.WIREGUARD)

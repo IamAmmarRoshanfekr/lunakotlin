@@ -48,14 +48,19 @@ private data class CoreTileItem(
 
 private val lunaCoreCatalog = listOf(
     CoreTileItem("lantern", "Lantern", "Auto & Free Countries", "Iran-optimized Radiance core with LocalDNS, Smart Routing, and free servers.", Icons.Default.Lightbulb, Color(0xFF00D6B9), VpnCoreType.LANTERN),
-    CoreTileItem("wg", "WireGuard", "Fast .conf UDP Tunnel", "High-speed encrypted UDP VPN. Import .conf files or paste configs.", Icons.Default.Bolt, Color(0xFFE53955), VpnCoreType.WIREGUARD)
+    CoreTileItem("wg", "WireGuard", "Fast .conf UDP Tunnel", "High-speed encrypted UDP VPN. Import .conf files or paste configs.", Icons.Default.Bolt, Color(0xFFE53955), VpnCoreType.WIREGUARD),
+    CoreTileItem("firefox", "Firefox VPN", "Mozilla Fastly 50GB", "Free Mozilla IP Protection over Fastly HTTP/2 & HTTP/3 with Iran TLS fragmentation.", Icons.Default.Public, Color(0xFFFF7139), VpnCoreType.FIREFOX),
 )
 
 private sealed interface LunaRoute {
     data object Hub : LunaRoute
     data object Lantern : LunaRoute
     data object WireGuard : LunaRoute
+
+    data object Firefox : LunaRoute
     data class Upcoming(val item: CoreTileItem) : LunaRoute
+
+
 }
 
 @Composable
@@ -79,6 +84,19 @@ fun LunaScreen(
     val iranSmartRouting by viewModel.iranSmartRouting.collectAsStateWithLifecycle()
     val activeLanternServer by viewModel.activeLanternServer.collectAsStateWithLifecycle()
 
+    val firefoxSession by viewModel.firefoxSession.collectAsStateWithLifecycle()
+    val firefoxServers by viewModel.firefoxServers.collectAsStateWithLifecycle()
+    val firefoxSelectedHost by viewModel.firefoxSelectedHost.collectAsStateWithLifecycle()
+    val firefoxFragment by viewModel.firefoxFragment.collectAsStateWithLifecycle()
+    val firefoxProtocol by viewModel.firefoxProtocol.collectAsStateWithLifecycle()
+    val firefoxRelayUrl by viewModel.firefoxRelayUrl.collectAsStateWithLifecycle()
+    val firefoxAuthBusy by viewModel.firefoxAuthBusy.collectAsStateWithLifecycle()
+    val firefoxStatusMsg by viewModel.firefoxStatusMsg.collectAsStateWithLifecycle()
+    val firefoxCaptchaImage by viewModel.firefoxCaptchaImage.collectAsStateWithLifecycle()
+    val firefoxAccounts by viewModel.firefoxAccounts.collectAsStateWithLifecycle()
+    val isPingingFirefox by viewModel.isPingingFirefox.collectAsStateWithLifecycle()
+    val showAddFirefoxAccount by viewModel.showAddFirefoxAccount.collectAsStateWithLifecycle()
+
     var currentRoute by remember { mutableStateOf<LunaRoute>(LunaRoute.Hub) }
     var showAddDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -95,7 +113,9 @@ fun LunaScreen(
     val bg = when (currentRoute) {
         LunaRoute.Lantern -> Brush.verticalGradient(listOf(Color(0xFF061A1E), Color(0xFF0A1420), Color(0xFF070A12)))
         LunaRoute.WireGuard -> Brush.verticalGradient(listOf(Color(0xFF1A0A12), Color(0xFF120C1E), Color(0xFF090B14)))
+        LunaRoute.Firefox -> Brush.verticalGradient(listOf(Color(0xFF1E0F24), Color(0xFF140B1A), Color(0xFF070A12)))
         else -> Brush.verticalGradient(listOf(LunaBgTop, LunaBgBottom, Color(0xFF090B14)))
+
     }
 
     Scaffold(
@@ -113,6 +133,8 @@ fun LunaScreen(
                         when (item.coreType) {
                             VpnCoreType.LANTERN -> { viewModel.selectCore(VpnCoreType.LANTERN); currentRoute = LunaRoute.Lantern }
                             VpnCoreType.WIREGUARD -> { viewModel.selectCore(VpnCoreType.WIREGUARD); currentRoute = LunaRoute.WireGuard }
+                            VpnCoreType.FIREFOX -> { viewModel.selectCore(VpnCoreType.FIREFOX); currentRoute = LunaRoute.Firefox }
+
                             null -> currentRoute = LunaRoute.Upcoming(item)
                         }
                     },
@@ -139,6 +161,39 @@ fun LunaScreen(
                     onRefreshServers = { viewModel.refreshLanternFreeServers() }
                 )
 
+                LunaRoute.Firefox -> FirefoxVpnPage(
+                    vpnState = if (selectedCore == VpnCoreType.FIREFOX) vpnState else VpnState.DISCONNECTED,
+                    stats = if (selectedCore == VpnCoreType.FIREFOX) stats else TrafficStats(),
+                    coreError = if (selectedCore == VpnCoreType.FIREFOX) coreError else null,
+                    statusMsg = firefoxStatusMsg,
+                    hasCore = viewModel.vpnManager.isCoreAvailable(VpnCoreType.FIREFOX),
+                    session = firefoxSession,
+                    accounts = firefoxAccounts,
+                    showAddAccount = showAddFirefoxAccount,
+                    captchaImageDataUri = firefoxCaptchaImage,
+                    servers = firefoxServers,
+                    selectedHost = firefoxSelectedHost,
+                    isPinging = isPingingFirefox,
+                    fragmentEnabled = firefoxFragment,
+                    protocol = firefoxProtocol,
+                    relayUrl = firefoxRelayUrl,
+                    authBusy = firefoxAuthBusy,
+                    onLoad = { viewModel.loadFirefoxState() },
+                    onBack = { currentRoute = LunaRoute.Hub },
+                    onToggleConnect = { viewModel.selectCore(VpnCoreType.FIREFOX); onRequestConnect() },
+                    onLogin = { e, p, r -> viewModel.firefoxLogin(e, p, r) },
+                    onSubmitCaptcha = { viewModel.firefoxSubmitCaptcha(it) },
+                    onVerifyCode = { viewModel.firefoxVerifyCode(it) },
+                    onShowAddAccount = { viewModel.setShowAddFirefoxAccount(it) },
+                    onSwitchAccount = { viewModel.firefoxSwitchAccount(it) },
+                    onRemoveAccount = { viewModel.firefoxRemoveAccount(it) },
+                    onRefreshQuota = { viewModel.firefoxRefreshQuota() },
+                    onToggleFragment = { viewModel.toggleFirefoxFragment(it) },
+                    onSelectProtocol = { viewModel.setFirefoxProtocol(it) },
+                    onSelectServer = { viewModel.selectFirefoxServer(it) },
+                    onPingServers = { viewModel.firefoxPingServers() },
+                    onRefreshServers = { viewModel.refreshFirefoxServers() }
+                )
                 LunaRoute.WireGuard -> WireGuardVpnPage(
                     vpnState = if (selectedCore == VpnCoreType.WIREGUARD) vpnState else VpnState.DISCONNECTED,
                     stats = if (selectedCore == VpnCoreType.WIREGUARD) stats else TrafficStats(),
@@ -155,6 +210,7 @@ fun LunaScreen(
 
                 is LunaRoute.Upcoming -> UpcomingCorePage(route.item) { currentRoute = LunaRoute.Hub }
             }
+
         }
     }
 

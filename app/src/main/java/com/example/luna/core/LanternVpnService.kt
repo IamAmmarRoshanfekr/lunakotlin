@@ -32,6 +32,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import android.os.ParcelFileDescriptor
 
 data class LanternLiveServer(
     val tag: String,
@@ -173,6 +174,13 @@ class LanternVpnService : VpnService() {
     private var connectJob: kotlinx.coroutines.Job? = null
     private val bridgeRunning = AtomicBoolean(false)
     private val isStopping = AtomicBoolean(false)
+    private var tunInterface: ParcelFileDescriptor? = null
+
+    @Synchronized
+    private fun closeTunInterface() {
+        runCatching { tunInterface?.close() }
+        tunInterface = null
+    }
 
     @Volatile
     private var activePhysicalNetwork: Network? = null
@@ -388,8 +396,10 @@ class LanternVpnService : VpnService() {
             runCatching { builder.setUnderlyingNetworks(arrayOf(underlying)) }
         }
 
+        closeTunInterface()
         val pfd = builder.establish() ?: return -1
-        return pfd.detachFd()
+        tunInterface = pfd
+        return pfd.fd
     }
 
     private fun startLanternTunnel(config: String, smartRouting: Boolean) {
@@ -531,6 +541,7 @@ class LanternVpnService : VpnService() {
                 bridgeRunning.set(false)
                 // Always call native stop() so TUN & Radiance close even if tapped while CONNECTING
                 runCatching { stopNativeBridge() }
+                closeTunInterface()
             } finally {
                 activeServerName.value = null
                 if (!keepError) {

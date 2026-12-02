@@ -8,6 +8,7 @@ import com.luna.vpn.core.LanternVpnService
 import com.luna.vpn.core.VpnCoreType
 import com.luna.vpn.core.VpnManager
 import com.luna.vpn.core.VpnProfile
+import com.luna.vpn.core.FirefoxAccountItem
 import com.luna.vpn.core.VpnState
 import com.luna.vpn.data.ProfileRepository
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.util.UUID
+import com.luna.vpn.core.FirefoxServerItem
+import com.luna.vpn.core.FirefoxSessionInfo
+import com.luna.vpn.core.FirefoxVpnService
+import org.json.JSONObject
 
 data class LanternLocationItem(
     val id: String,
@@ -306,6 +311,14 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
                 vpnManager.connect(buildLanternProfile(chosen))
                 return@launch
             }
+            if (vpnManager.selectedCoreType.value == VpnCoreType.FIREFOX) {
+                if (!_firefoxSession.value.loggedIn) {
+                    _uiMessage.value = "Sign in with your Mozilla/Firefox account first"
+                    return@launch
+                }
+                vpnManager.connect(buildFirefoxProfile())
+                return@launch
+            }
 
             val profile = _profiles.value.firstOrNull { it.id == _selectedProfileId.value }
             if (profile == null) {
@@ -319,5 +332,267 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearUiMessage() {
         _uiMessage.value = null
+    }
+    private val _firefoxSession = MutableStateFlow(FirefoxSessionInfo())
+    val firefoxSession: StateFlow<FirefoxSessionInfo> = _firefoxSession
+
+    private val _firefoxServers = MutableStateFlow<List<FirefoxServerItem>>(emptyList())
+    val firefoxServers: StateFlow<List<FirefoxServerItem>> = _firefoxServers
+
+    private val _firefoxSelectedHost = MutableStateFlow(repository.getFirefoxServerHost())
+    val firefoxSelectedHost: StateFlow<String> = _firefoxSelectedHost
+
+    private val _firefoxFragment = MutableStateFlow(repository.isFirefoxFragmentEnabled())
+    val firefoxFragment: StateFlow<Boolean> = _firefoxFragment
+
+    private val _firefoxProtocol = MutableStateFlow(repository.getFirefoxProtocol())
+    val firefoxProtocol: StateFlow<String> = _firefoxProtocol
+
+    private val _firefoxRelayUrl = MutableStateFlow(repository.getFirefoxRelayUrl())
+    val firefoxRelayUrl: StateFlow<String> = _firefoxRelayUrl
+
+    private val _firefoxAuthBusy = MutableStateFlow(false)
+    val firefoxAuthBusy: StateFlow<Boolean> = _firefoxAuthBusy
+
+    private val _firefoxCaptchaImage = MutableStateFlow("")
+    val firefoxCaptchaImage: StateFlow<String> = _firefoxCaptchaImage
+
+
+    private val _firefoxAccounts = MutableStateFlow<List<FirefoxAccountItem>>(emptyList())
+    val firefoxAccounts: StateFlow<List<FirefoxAccountItem>> = _firefoxAccounts
+
+    private val _isPingingFirefox = MutableStateFlow(false)
+    val isPingingFirefox: StateFlow<Boolean> = _isPingingFirefox
+
+    private val _showAddFirefoxAccount = MutableStateFlow(false)
+    val showAddFirefoxAccount: StateFlow<Boolean> = _showAddFirefoxAccount
+
+    val firefoxStatusMsg: StateFlow<String> = FirefoxVpnService.statusMessage
+
+    fun setShowAddFirefoxAccount(show: Boolean) {
+        _showAddFirefoxAccount.value = show
+    }
+
+    fun loadFirefoxState() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = getApplication<Application>().filesDir.absolutePath
+            _firefoxSession.value = FirefoxVpnService.getSessionInfo(dir)
+            _firefoxAccounts.value = FirefoxVpnService.getAccounts(dir)
+            if (_firefoxServers.value.isEmpty()) {
+                val list = FirefoxVpnService.fetchServers(dir, _firefoxRelayUrl.value)
+                _firefoxServers.value = list
+                if (_firefoxSelectedHost.value.isBlank() && list.isNotEmpty()) {
+                    _firefoxSelectedHost.value = list.first().hostname
+                }
+            }
+        }
+    }
+
+    private fun handleFirefoxAuthStatus(dir: String, res: Result<String>) {
+        res.onSuccess { status ->
+            _firefoxSession.value = FirefoxVpnService.getSessionInfo(dir)
+            _firefoxAccounts.value = FirefoxVpnService.getAccounts(dir)
+            if (status == "NEEDS_CAPTCHA") {
+                _firefoxCaptchaImage.value = FirefoxVpnService.getCaptchaImage()
+                _uiMessage.value = "Complete Mozilla's security CAPTCHA below."
+            } else {
+                _firefoxCaptchaImage.value = ""
+                if (status == "OK") {
+                    _showAddFirefoxAccount.value = false
+                    _uiMessage.value = "Account added & ProxyPass ready!"
+                    loadFirefoxState()
+                } else {
+                    _uiMessage.value = when (status) {
+                        "NEEDS_EMAIL_2FA" -> "Check your email for Mozilla's 6-digit code."
+                        "NEEDS_TOTP_2FA" -> "Enter the 6-digit code from your authenticator app."
+                        else -> "Signed in!"
+                    }
+                }
+            }
+        }.onFailure { err ->
+            _firefoxCaptchaImage.value = ""
+            _uiMessage.value = err.message ?: "Mozilla sign-in failed"
+        }
+    }
+
+    fun firefoxSwitchAccount(email: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = getApplication<Application>().filesDir.absolutePath
+            FirefoxVpnService.switchAccount(dir, email).onSuccess {
+                _firefoxSession.value = FirefoxVpnService.getSessionInfo(dir)
+                _firefoxAccounts.value = FirefoxVpnService.getAccounts(dir)
+                _uiMessage.value = "Switched active account to $email"
+                if (vpnManager.selectedCoreType.value == VpnCoreType.FIREFOX &&
+                    vpnManager.vpnState.value == VpnState.CONNECTED
+                ) {
+                    vpnManager.disconnect()
+                    vpnManager.connect(buildFirefoxProfile())
+                }
+            }
+        }
+    }
+
+    fun firefoxRemoveAccount(email: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = getApplication<Application>().filesDir.absolutePath
+            FirefoxVpnService.removeAccount(dir, email)
+            _firefoxSession.value = FirefoxVpnService.getSessionInfo(dir)
+            _firefoxAccounts.value = FirefoxVpnService.getAccounts(dir)
+            if (!_firefoxSession.value.loggedIn &&
+                vpnManager.selectedCoreType.value == VpnCoreType.FIREFOX &&
+                vpnManager.vpnState.value == VpnState.CONNECTED
+            ) {
+                vpnManager.disconnect()
+            }
+            _uiMessage.value = "Removed $email"
+        }
+    }
+
+    fun firefoxRefreshQuota() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = getApplication<Application>().filesDir.absolutePath
+            FirefoxVpnService.refreshQuota(dir, _firefoxRelayUrl.value)
+                .onSuccess {
+                    _firefoxSession.value = FirefoxVpnService.getSessionInfo(dir)
+                    _firefoxAccounts.value = FirefoxVpnService.getAccounts(dir)
+                    _uiMessage.value = "Updated 50 GB quota usage"
+                }
+                .onFailure { _uiMessage.value = it.message ?: "Could not refresh quota" }
+        }
+    }
+
+    fun firefoxPingServers() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (_isPingingFirefox.value) return@launch
+            _isPingingFirefox.value = true
+            try {
+                val dir = getApplication<Application>().filesDir.absolutePath
+                val pinged = FirefoxVpnService.pingServers(dir, _firefoxRelayUrl.value, _firefoxFragment.value)
+                if (pinged.isNotEmpty()) {
+                    _firefoxServers.value = pinged
+                    val fastest = pinged.firstOrNull { it.pingMs > 0 }
+                    if (fastest != null) {
+                        _firefoxSelectedHost.value = fastest.hostname
+                        repository.setFirefoxServerHost(fastest.hostname)
+                        _uiMessage.value = "Fastest: ${fastest.name} (${fastest.pingMs} ms)"
+                    } else {
+                        _uiMessage.value = "No servers responded to ping"
+                    }
+                }
+            } finally {
+                _isPingingFirefox.value = false
+            }
+        }
+    }
+    fun firefoxLogin(email: String, password: String, relayUrl: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _firefoxAuthBusy.value = true
+            repository.setFirefoxRelayUrl(relayUrl)
+            _firefoxRelayUrl.value = relayUrl.trim()
+            try {
+                val dir = getApplication<Application>().filesDir.absolutePath
+                val res = FirefoxVpnService.login(dir, email, password, _firefoxRelayUrl.value)
+                handleFirefoxAuthStatus(dir, res)
+            } finally {
+                _firefoxAuthBusy.value = false
+            }
+        }
+    }
+
+    fun firefoxSubmitCaptcha(answer: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _firefoxAuthBusy.value = true
+            try {
+                val dir = getApplication<Application>().filesDir.absolutePath
+                val res = FirefoxVpnService.submitCaptcha(answer)
+                handleFirefoxAuthStatus(dir, res)
+            } finally {
+                _firefoxAuthBusy.value = false
+            }
+        }
+    }
+
+    fun firefoxVerifyCode(code: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _firefoxAuthBusy.value = true
+            try {
+                val dir = getApplication<Application>().filesDir.absolutePath
+                val res = FirefoxVpnService.verifyCode(dir, code, _firefoxRelayUrl.value)
+                handleFirefoxAuthStatus(dir, res)
+            } finally {
+                _firefoxAuthBusy.value = false
+            }
+        }
+    }
+
+    fun firefoxLogout() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (vpnManager.selectedCoreType.value == VpnCoreType.FIREFOX &&
+                vpnManager.vpnState.value == VpnState.CONNECTED
+            ) {
+                vpnManager.disconnect()
+            }
+            val dir = getApplication<Application>().filesDir.absolutePath
+            FirefoxVpnService.logout(dir)
+            _firefoxSession.value = FirefoxSessionInfo()
+            _uiMessage.value = "Signed out of Firefox VPN"
+        }
+    }
+
+    fun setFirefoxRelayUrl(url: String) {
+        _firefoxRelayUrl.value = url.trim()
+        repository.setFirefoxRelayUrl(url)
+    }
+
+    fun toggleFirefoxFragment(enabled: Boolean) {
+        _firefoxFragment.value = enabled
+        repository.setFirefoxFragmentEnabled(enabled)
+        _uiMessage.value = if (enabled) "TLS ClientHello Fragmentation ON" else "TLS Fragmentation OFF"
+    }
+
+    fun setFirefoxProtocol(proto: String) {
+        _firefoxProtocol.value = proto
+        repository.setFirefoxProtocol(proto)
+        _uiMessage.value = "Firefox transport set to ${proto.uppercase()}"
+    }
+
+    fun selectFirefoxServer(server: FirefoxServerItem) {
+        _firefoxSelectedHost.value = server.hostname
+        repository.setFirefoxServerHost(server.hostname)
+        if (vpnManager.selectedCoreType.value == VpnCoreType.FIREFOX &&
+            vpnManager.vpnState.value == VpnState.CONNECTED
+        ) {
+            viewModelScope.launch {
+                vpnManager.disconnect()
+                vpnManager.connect(buildFirefoxProfile())
+            }
+        }
+    }
+
+    fun refreshFirefoxServers() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = getApplication<Application>().filesDir.absolutePath
+            val list = FirefoxVpnService.fetchServers(dir, _firefoxRelayUrl.value)
+            _firefoxServers.value = list
+            _uiMessage.value = "Loaded ${list.size} Mozilla Fastly servers"
+        }
+    }
+
+    private fun buildFirefoxProfile(): VpnProfile {
+        val chosen = _firefoxServers.value.firstOrNull { it.hostname == _firefoxSelectedHost.value }
+            ?: _firefoxServers.value.firstOrNull()
+        val cfg = JSONObject().apply {
+            put("host", chosen?.hostname ?: _firefoxSelectedHost.value)
+            put("port", chosen?.port ?: 2499)
+            put("protocol", _firefoxProtocol.value)
+            put("fragment", _firefoxFragment.value)
+            put("relayUrl", _firefoxRelayUrl.value)
+        }.toString()
+        return VpnProfile(
+            id = "firefox_default",
+            name = "Firefox VPN • ${chosen?.name ?: "Auto"}",
+            coreType = VpnCoreType.FIREFOX,
+            configContent = cfg
+        )
     }
 }
