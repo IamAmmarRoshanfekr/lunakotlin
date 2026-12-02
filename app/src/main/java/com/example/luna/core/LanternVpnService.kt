@@ -4,8 +4,12 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
-import android.os.ParcelFileDescriptor
+import android.os.Build
+import android.system.Os
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +19,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import java.lang.reflect.Proxy
+import java.net.Inet6Address
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class LanternLiveServer(
@@ -91,6 +99,17 @@ class LanternVpnService : VpnService() {
         }
     }
 
+    private data class PhysicalNetInfo(
+        val network: Network?,
+        val ifaceName: String,
+        val ifaceIndex: Int,
+        val addrsCsv: String,
+        val dnsCsv: String,
+        val isCellular: Boolean,
+        val isMetered: Boolean,
+        val hasGlobalIpv6: Boolean
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val bridgeRunning = AtomicBoolean(false)
     private val isStopping = AtomicBoolean(false)
@@ -108,22 +127,76 @@ class LanternVpnService : VpnService() {
         return START_NOT_STICKY
     }
 
+    private fun readPhysicalNetwork(): PhysicalNetInfo {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val active = cm?.activeNetwork
+        val caps = active?.let { cm.getNetworkCapabilities(it) }
+        val link = active?.let { cm.getLinkProperties(it) }
+
+        val ifaceName = link?.interfaceName.orEmpty()
+        val ifaceIndex = if (ifaceName.isNotEmpty()) {
+            runCatching { Os.if_nametoindex(ifaceName) }.getOrDefault(0)
+        } else 0
+
+        val addrsCsv = link?.linkAddresses
+            ?.mapNotNull { la -> la.address.hostAddress?.let { "$it/${la.prefixLength}" } }
+            ?.joinToString(",")
+            .orEmpty()
+
+        val dnsCsv = link?.dnsServers
+            ?.mapNotNull { it.hostAddress }
+            ?.joinToString(",")
+            .orEmpty()
+
+        val hasGlobalIpv6 = link?.linkAddresses?.any { la ->
+            val addr = la.address
+            addr is Inet6Address && !addr.isLinkLocalAddress && !addr.isLoopbackAddress
+        } == true
+
+        val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val isMetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+
+        return PhysicalNetInfo(
+            network = active,
+            ifaceName = ifaceName,
+            ifaceIndex = ifaceIndex,
+            addrsCsv = addrsCsv,
+            dnsCsv = dnsCsv,
+            isCellular = isCellular,
+            isMetered = isMetered,
+            hasGlobalIpv6 = hasGlobalIpv6
+        )
+    }
+
+    private fun establishAndroidTun(net: PhysicalNetInfo, mtu: Int, dns: String): Int {
+        val builder = Builder()
+            .setSession("Luna Lantern")
+            .setMtu(if (mtu > 0) mtu else 9000)
+            .addAddress("10.10.1.1", 30)
+            .addRoute("0.0.0.0", 0)
+            .addDnsServer(dns.ifBlank { "10.10.1.2" })
+
+        if (net.hasGlobalIpv6) {
+            builder.addAddress("fdfe:dcba:9876::1", 126)
+            builder.addRoute("::", 0)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
+
+        if (net.network != null) {
+            runCatching { builder.setUnderlyingNetworks(arrayOf(net.network)) }
+        }
+
+        val pfd = builder.establish() ?: return -1
+        return pfd.detachFd()
+    }
+
     private fun startLanternTunnel(config: String) {
         startForeground(NOTIFICATION_ID, buildNotification("Starting Lantern..."))
 
-        if (!isNativeBridgePresent()) {
-            serviceError.value = "lantern-core.aar is missing from app/libs/."
-            serviceState.value = VpnState.ERROR
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return
-        }
-
-        val trimmed = config.trim()
-        val isCustomExternalProxy = trimmed.startsWith("proxy=") &&
-                !trimmed.endsWith("127.0.0.1:8787")
-
-        if (!hasRadianceCore() && !isCustomExternalProxy) {
+        if (!hasRadianceCore()) {
             serviceError.value =
                 "lantern-core.aar does not include Radiance. Rebuild & copy lantern-core.aar into app/libs/."
             serviceState.value = VpnState.ERROR
@@ -138,38 +211,69 @@ class LanternVpnService : VpnService() {
         startForeground(NOTIFICATION_ID, buildNotification("Connecting Lantern..."))
 
         scope.launch {
-            var detachedFd = -1
-            var handedToGo = false
             try {
                 if (bridgeRunning.compareAndSet(true, false)) {
                     runCatching { stopNativeBridge() }
                 }
 
-                val builder = Builder()
-                    .setSession("Luna Lantern")
-                    .setMtu(1500)
-                    .addAddress("10.10.0.2", 30)
-                    .addRoute("0.0.0.0", 0)
-                    .addDnsServer("1.1.1.1")
-                    .addDnsServer("8.8.8.8")
-                    .addDisallowedApplication(packageName)
-
-                val pfd = builder.establish()
-                    ?: throw IllegalStateException("Failed to establish Android VPN TUN interface")
-
-                detachedFd = pfd.detachFd()
+                // Read the real 4G/Wi-Fi interface BEFORE any VPN TUN is created
+                val physNet = readPhysicalNetwork()
                 val configDir = filesDir.absolutePath
+                val tz = TimeZone.getDefault().id.ifBlank { "Asia/Tehran" }
+                val locale = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
+                val trimmed = config.trim().ifBlank { "auto" }
 
                 val bridgeClass = Class.forName("lanternbridge.Lanternbridge")
-                val startMethod = bridgeClass.getMethod(
-                    "start",
-                    Long::class.javaPrimitiveType,
-                    String::class.java,
-                    String::class.java
-                )
-                startMethod.invoke(null, detachedFd.toLong(), configDir, trimmed.ifBlank { "auto" })
+                val hostClass = Class.forName("lanternbridge.AndroidHost")
 
-                handedToGo = true
+                val hostProxy = Proxy.newProxyInstance(
+                    hostClass.classLoader,
+                    arrayOf(hostClass)
+                ) { _, method, args ->
+                    when (method.name) {
+                        "protect" -> {
+                            val fd = (args?.getOrNull(0) as? Int) ?: -1
+                            if (fd >= 0) this@LanternVpnService.protect(fd) else false
+                        }
+                        "openTun" -> {
+                            val mtu = (args?.getOrNull(0) as? Int) ?: 9000
+                            val dns = (args?.getOrNull(1) as? String) ?: "10.10.1.2"
+                            establishAndroidTun(physNet, mtu, dns)
+                        }
+                        else -> null
+                    }
+                }
+
+                val startSession = bridgeClass.getMethod(
+                    "startSession",
+                    String::class.java,
+                    String::class.java,
+                    String::class.java,
+                    Int::class.javaPrimitiveType,
+                    String::class.java,
+                    String::class.java,
+                    Boolean::class.javaPrimitiveType,
+                    Boolean::class.javaPrimitiveType,
+                    String::class.java,
+                    String::class.java,
+                    hostClass
+                )
+
+                startSession.invoke(
+                    null,
+                    configDir,
+                    trimmed,
+                    physNet.ifaceName,
+                    physNet.ifaceIndex,
+                    physNet.addrsCsv,
+                    physNet.dnsCsv,
+                    physNet.isCellular,
+                    physNet.isMetered,
+                    tz,
+                    locale,
+                    hostProxy
+                )
+
                 bridgeRunning.set(true)
                 serviceState.value = VpnState.CONNECTED
 
@@ -178,9 +282,6 @@ class LanternVpnService : VpnService() {
                     nm.notify(NOTIFICATION_ID, buildNotification("Connected via Lantern"))
                 }
             } catch (e: Throwable) {
-                if (!handedToGo && detachedFd >= 0) {
-                    runCatching { ParcelFileDescriptor.adoptFd(detachedFd).close() }
-                }
                 val cause = e.cause ?: e
                 serviceError.value = cause.message ?: "Lantern core failed to start"
                 serviceState.value = VpnState.ERROR
