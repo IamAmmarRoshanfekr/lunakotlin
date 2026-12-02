@@ -19,6 +19,12 @@ class ProfileRepository(context: Context) {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
+    fun isIranSmartRoutingEnabled(): Boolean =
+        prefs.getBoolean("iran_smart_routing", true)
+
+    fun setIranSmartRoutingEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("iran_smart_routing", enabled).apply()
+    }
     fun loadProfiles(): List<VpnProfile> {
         val raw = prefs.getString("profiles_json", null)
         if (raw.isNullOrBlank()) {

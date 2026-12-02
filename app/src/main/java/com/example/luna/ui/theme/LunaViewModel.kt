@@ -3,6 +3,7 @@ package com.luna.vpn.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.luna.vpn.core.LanternLiveServer
 import com.luna.vpn.core.LanternVpnService
 import com.luna.vpn.core.VpnCoreType
 import com.luna.vpn.core.VpnManager
@@ -20,9 +21,10 @@ data class LanternLocationItem(
     val title: String,
     val subtitle: String,
     val flag: String,
-    val configValue: String, // "auto", "country=DE", or "tag=..."
+    val configValue: String,
     val isAuto: Boolean = false,
-    val isLiveNode: Boolean = false
+    val isLiveNode: Boolean = false,
+    val pingMs: Int? = null
 )
 
 class LunaViewModel(application: Application) : AndroidViewModel(application) {
@@ -44,11 +46,19 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     private val _isRefreshingLantern = MutableStateFlow(false)
     val isRefreshingLantern: StateFlow<Boolean> = _isRefreshingLantern
 
+    private val _isBenchmarking = MutableStateFlow(false)
+    val isBenchmarking: StateFlow<Boolean> = _isBenchmarking
+
+    private val _iranSmartRouting = MutableStateFlow(repository.isIranSmartRoutingEnabled())
+    val iranSmartRouting: StateFlow<Boolean> = _iranSmartRouting
+
+    val activeLanternServer: StateFlow<String?> = LanternVpnService.activeServerName
+
     private val defaultLanternLocations = listOf(
         LanternLocationItem("auto", "Auto (Fastest)", "Smart routing • Best free server", "🌐", "auto", isAuto = true),
-        LanternLocationItem("country_US", "United States", "Free Relay • North America", "🇺🇸", "country=US"),
         LanternLocationItem("country_DE", "Germany", "Free Relay • Europe", "🇩🇪", "country=DE"),
         LanternLocationItem("country_NL", "Netherlands", "Free Relay • Europe", "🇳🇱", "country=NL"),
+        LanternLocationItem("country_US", "United States", "Free Relay • North America", "🇺🇸", "country=US"),
         LanternLocationItem("country_GB", "United Kingdom", "Free Relay • Europe", "🇬🇧", "country=GB"),
         LanternLocationItem("country_FR", "France", "Free Relay • Europe", "🇫🇷", "country=FR"),
         LanternLocationItem("country_CH", "Switzerland", "Free Relay • Europe", "🇨🇭", "country=CH"),
@@ -64,6 +74,7 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     val selectedLanternLocationId: StateFlow<String> = _selectedLanternLocationId
 
     init {
+        LanternVpnService.currentSmartRouting = _iranSmartRouting.value
         val loaded = repository.loadProfiles()
         _profiles.value = loaded
         selectDefaultProfileForCore(vpnManager.selectedCoreType.value)
@@ -71,16 +82,35 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun hasLanternRadianceCore(): Boolean = LanternVpnService.hasRadianceCore()
 
+    fun prewarmLantern() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = getApplication<Application>().filesDir.absolutePath
+            LanternVpnService.prewarm(dir, _iranSmartRouting.value)
+        }
+    }
+
+    fun toggleIranSmartRouting(enabled: Boolean) {
+        _iranSmartRouting.value = enabled
+        repository.setIranSmartRoutingEnabled(enabled)
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = getApplication<Application>().filesDir.absolutePath
+            LanternVpnService.setSmartRoutingLive(dir, enabled)
+        }
+        _uiMessage.value = if (enabled) {
+            "Iran Smart Routing ON — .ir sites & banking apps bypass VPN directly"
+        } else {
+            "Full Tunnel ON — 100% of traffic goes through Lantern"
+        }
+    }
+
     fun selectLanternLocation(location: LanternLocationItem) {
         _selectedLanternLocationId.value = location.id
-        // If Lantern is already connected, notify user to reconnect to switch location
         if (vpnManager.selectedCoreType.value == VpnCoreType.LANTERN &&
             vpnManager.vpnState.value == VpnState.CONNECTED
         ) {
             viewModelScope.launch {
                 vpnManager.disconnect()
-                val profile = buildLanternProfile(location)
-                vpnManager.connect(profile)
+                vpnManager.connect(buildLanternProfile(location))
             }
         }
     }
@@ -94,38 +124,76 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private fun mergeLiveServers(live: List<LanternLiveServer>) {
+        val liveItems = live.map { srv ->
+            LanternLocationItem(
+                id = "live_${srv.tag}",
+                title = srv.location,
+                subtitle = "Live Free Server • ${srv.type}",
+                flag = flagForLocation(srv.location),
+                configValue = "tag=${srv.tag}",
+                isLiveNode = true,
+                pingMs = srv.pingMs.takeIf { it > 0 }
+            )
+        }
+        _lanternLocations.value = listOf(defaultLanternLocations.first()) +
+                liveItems +
+                defaultLanternLocations.drop(1)
+    }
+
     fun refreshLanternFreeServers() {
         viewModelScope.launch(Dispatchers.IO) {
             _isRefreshingLantern.value = true
             try {
                 if (!LanternVpnService.hasRadianceCore()) {
-                    _uiMessage.value =
-                        "Rebuild lantern-core.aar with getlantern/radiance first to fetch live free servers."
+                    _uiMessage.value = "Rebuild lantern-core.aar with Radiance first."
                     return@launch
                 }
                 val dir = getApplication<Application>().filesDir.absolutePath
                 val live = LanternVpnService.fetchAvailableServers(dir)
                 if (live.isEmpty()) {
-                    _uiMessage.value =
-                        "Bootstrapping Lantern servers… tap Connect on Auto first, then refresh."
+                    _uiMessage.value = "Bootstrapping servers… tap Test Fastest or Connect Auto."
                     return@launch
                 }
-                val liveItems = live.map { srv ->
-                    LanternLocationItem(
-                        id = "live_${srv.tag}",
-                        title = srv.location,
-                        subtitle = "Live Free Server • ${srv.type}",
-                        flag = flagForLocation(srv.location),
-                        configValue = "tag=${srv.tag}",
-                        isLiveNode = true
-                    )
-                }
-                _lanternLocations.value = listOf(defaultLanternLocations.first()) +
-                        liveItems +
-                        defaultLanternLocations.drop(1)
-                _uiMessage.value = "Loaded ${liveItems.size} live Lantern free servers!"
+                mergeLiveServers(live)
+                _uiMessage.value = "Loaded ${live.size} live Lantern free servers!"
             } finally {
                 _isRefreshingLantern.value = false
+            }
+        }
+    }
+
+    /** Benchmarks all Lantern free servers, sorts by lowest ping, and auto-switches to the fastest. */
+    fun testAndSwitchFastestLantern() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (_isBenchmarking.value) return@launch
+            _isBenchmarking.value = true
+            try {
+                val dir = getApplication<Application>().filesDir.absolutePath
+                val tested = LanternVpnService.benchmarkServers(dir)
+                if (tested.isEmpty()) {
+                    _uiMessage.value = "No servers responded yet — check connection and retry."
+                    return@launch
+                }
+                mergeLiveServers(tested)
+
+                val fastest = tested.firstOrNull { it.pingMs > 0 } ?: tested.first()
+                val fastestItem = _lanternLocations.value.firstOrNull { it.id == "live_${fastest.tag}" }
+                if (fastestItem != null) {
+                    _selectedLanternLocationId.value = fastestItem.id
+                    val pingLabel = if (fastest.pingMs > 0) " (${fastest.pingMs} ms)" else ""
+                    if (vpnManager.selectedCoreType.value == VpnCoreType.LANTERN &&
+                        vpnManager.vpnState.value == VpnState.CONNECTED
+                    ) {
+                        vpnManager.disconnect()
+                        vpnManager.connect(buildLanternProfile(fastestItem))
+                        _uiMessage.value = "Switched to fastest: ${fastest.location}$pingLabel"
+                    } else {
+                        _uiMessage.value = "Fastest server ready: ${fastest.location}$pingLabel — tap Connect!"
+                    }
+                }
+            } finally {
+                _isBenchmarking.value = false
             }
         }
     }
@@ -145,6 +213,8 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
             "SE" in u || "SWEDEN" in u -> "🇸🇪"
             "FI" in u || "FINLAND" in u -> "🇫🇮"
             "PL" in u || "POLAND" in u -> "🇵🇱"
+            "TR" in u || "TURKEY" in u -> "🇹🇷"
+            "AE" in u || "EMIRATES" in u -> "🇦🇪"
             else -> "🌍"
         }
     }
@@ -229,7 +299,6 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // Lantern uses the selected Auto / Country / Live Server directly
             if (vpnManager.selectedCoreType.value == VpnCoreType.LANTERN) {
                 val chosen = _lanternLocations.value.firstOrNull {
                     it.id == _selectedLanternLocationId.value
