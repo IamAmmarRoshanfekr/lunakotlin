@@ -38,20 +38,27 @@ class LanternVpnService : VpnService() {
 
         fun isNativeBridgePresent(): Boolean {
             return try {
-                Class.forName("lanternbridge.Lanternbridge")
+                Class.forName(
+                    "lanternbridge.Lanternbridge",
+                    false,
+                    LanternVpnService::class.java.classLoader
+                )
                 true
-            } catch (_: ClassNotFoundException) {
+            } catch (_: Throwable) {
                 false
             }
         }
 
-        /** True only when lantern-core.aar was rebuilt with getlantern/radiance inside. */
         fun hasRadianceCore(): Boolean {
             return try {
-                val cls = Class.forName("lanternbridge.Lanternbridge")
+                val cls = Class.forName(
+                    "lanternbridge.Lanternbridge",
+                    false,
+                    LanternVpnService::class.java.classLoader
+                )
                 cls.getMethod("getServers", String::class.java)
                 true
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 false
             }
         }
@@ -78,7 +85,7 @@ class LanternVpnService : VpnService() {
                         }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 emptyList()
             }
         }
@@ -105,8 +112,7 @@ class LanternVpnService : VpnService() {
         startForeground(NOTIFICATION_ID, buildNotification("Starting Lantern..."))
 
         if (!isNativeBridgePresent()) {
-            serviceError.value =
-                "lantern-core.aar is missing from app/libs/."
+            serviceError.value = "lantern-core.aar is missing from app/libs/."
             serviceState.value = VpnState.ERROR
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -119,7 +125,7 @@ class LanternVpnService : VpnService() {
 
         if (!hasRadianceCore() && !isCustomExternalProxy) {
             serviceError.value =
-                "Your app/libs/lantern-core.aar is still the old tun2socks-only build (no Lantern Radiance engine inside). Rebuild lantern-core.aar with radiance to connect to free servers."
+                "lantern-core.aar does not include Radiance. Rebuild & copy lantern-core.aar into app/libs/."
             serviceState.value = VpnState.ERROR
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -171,7 +177,7 @@ class LanternVpnService : VpnService() {
                     val nm = getSystemService(NotificationManager::class.java)
                     nm.notify(NOTIFICATION_ID, buildNotification("Connected via Lantern"))
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 if (!handedToGo && detachedFd >= 0) {
                     runCatching { ParcelFileDescriptor.adoptFd(detachedFd).close() }
                 }
