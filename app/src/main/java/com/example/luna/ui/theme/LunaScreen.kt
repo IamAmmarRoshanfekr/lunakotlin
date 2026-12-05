@@ -35,6 +35,8 @@ import com.luna.vpn.core.VpnCoreType
 import com.luna.vpn.core.VpnProfile
 import com.luna.vpn.core.VpnState
 import com.luna.vpn.ui.theme.*
+import androidx.compose.ui.platform.LocalContext
+import com.luna.vpn.data.MtuPrefs
 
 private data class CoreTileItem(
     val id: String,
@@ -50,6 +52,7 @@ private val lunaCoreCatalog = listOf(
     CoreTileItem("lantern", "Lantern", "Auto & Free Countries", "Iran-optimized Radiance core with LocalDNS, Smart Routing, and free servers.", Icons.Default.Lightbulb, Color(0xFF00D6B9), VpnCoreType.LANTERN),
     CoreTileItem("wg", "WireGuard", "Fast .conf UDP Tunnel", "High-speed encrypted UDP VPN. Import .conf files or paste configs.", Icons.Default.Bolt, Color(0xFFE53955), VpnCoreType.WIREGUARD),
     CoreTileItem("firefox", "Firefox VPN", "Mozilla Fastly 50GB", "Free Mozilla IP Protection over Fastly HTTP/2 & HTTP/3 with Iran TLS fragmentation.", Icons.Default.Public, Color(0xFFFF7139), VpnCoreType.FIREFOX),
+    CoreTileItem("scanner", "Clean IP Scanner", "Cloudflare & Fastly", "Scan Iran-clean Cloudflare & Fastly edge IPs with real TLS + speed benchmarks.", Icons.Default.Radar, Color(0xFF00C2FF), null),
 )
 
 private sealed interface LunaRoute {
@@ -58,6 +61,8 @@ private sealed interface LunaRoute {
     data object WireGuard : LunaRoute
 
     data object Firefox : LunaRoute
+
+    data object CleanIpScanner : LunaRoute
     data class Upcoming(val item: CoreTileItem) : LunaRoute
 
 
@@ -114,6 +119,7 @@ fun LunaScreen(
         LunaRoute.Lantern -> Brush.verticalGradient(listOf(Color(0xFF061A1E), Color(0xFF0A1420), Color(0xFF070A12)))
         LunaRoute.WireGuard -> Brush.verticalGradient(listOf(Color(0xFF1A0A12), Color(0xFF120C1E), Color(0xFF090B14)))
         LunaRoute.Firefox -> Brush.verticalGradient(listOf(Color(0xFF1E0F24), Color(0xFF140B1A), Color(0xFF070A12)))
+        LunaRoute.CleanIpScanner -> Brush.verticalGradient(listOf(Color(0xFF051824), Color(0xFF0A1424), Color(0xFF070A12)))
         else -> Brush.verticalGradient(listOf(LunaBgTop, LunaBgBottom, Color(0xFF090B14)))
 
     }
@@ -134,6 +140,7 @@ fun LunaScreen(
                             VpnCoreType.LANTERN -> { viewModel.selectCore(VpnCoreType.LANTERN); currentRoute = LunaRoute.Lantern }
                             VpnCoreType.WIREGUARD -> { viewModel.selectCore(VpnCoreType.WIREGUARD); currentRoute = LunaRoute.WireGuard }
                             VpnCoreType.FIREFOX -> { viewModel.selectCore(VpnCoreType.FIREFOX); currentRoute = LunaRoute.Firefox }
+                            null -> if (item.id == "scanner") currentRoute = LunaRoute.CleanIpScanner else currentRoute = LunaRoute.Upcoming(item)
 
                             null -> currentRoute = LunaRoute.Upcoming(item)
                         }
@@ -206,6 +213,12 @@ fun LunaScreen(
                     onDeleteProfile = { viewModel.deleteProfile(it) },
                     onImportFile = onPickConfigFile,
                     onAddManualOrUrl = { showAddDialog = true }
+                )
+                LunaRoute.CleanIpScanner -> CleanIpScannerPage(
+                    vpnState = vpnState,
+                    onDisconnectVpn = onRequestConnect,
+                    onBack = { currentRoute = LunaRoute.Hub },
+                    onMessage = { viewModel.showMessage(it) }
                 )
 
                 is LunaRoute.Upcoming -> UpcomingCorePage(route.item) { currentRoute = LunaRoute.Hub }
@@ -288,7 +301,8 @@ private fun LunaHubPage(
             modifier = Modifier.weight(1f)
         ) {
             items(lunaCoreCatalog) { item ->
-                val ready = item.coreType != null && isCoreAvailable(item.coreType)
+                val ready = item.id == "scanner" || (item.coreType != null && isCoreAvailable(item.coreType))
+
                 val isRunning = item.coreType == selectedCore && vpnState == VpnState.CONNECTED
                 Column(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(LunaGlass)

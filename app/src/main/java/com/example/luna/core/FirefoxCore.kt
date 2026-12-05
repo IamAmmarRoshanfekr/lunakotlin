@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.TrafficStats as AndroidTrafficStats
 import androidx.core.content.ContextCompat
+import com.luna.vpn.data.FirefoxPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,6 +17,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 class FirefoxCore(private val context: Context) : VpnCore {
+
     override val type: VpnCoreType = VpnCoreType.FIREFOX
     override val state: StateFlow<VpnState> = FirefoxVpnService.serviceState
     override val lastError: StateFlow<String?> = FirefoxVpnService.serviceError
@@ -41,20 +43,24 @@ class FirefoxCore(private val context: Context) : VpnCore {
     override fun isAvailable(): Boolean = FirefoxVpnService.isNativeBridgePresent()
 
     override suspend fun connect(profile: VpnProfile) {
-
         if (!isAvailable()) {
             FirefoxVpnService.serviceError.value =
-                "firefox-core.aar is missing from app/libs/. Run the PowerShell build script first."
+                "luna-core.aar is missing from app/libs/. Run the PowerShell build script first."
             FirefoxVpnService.serviceState.value = VpnState.ERROR
             return
         }
         val cfg = runCatching { JSONObject(profile.configContent) }.getOrElse { JSONObject() }
-        FirefoxVpnService.serviceError.value = null
-        val smartBypass = json.optBoolean("smartBypass", true)
-        val cleanIp = json.optString("cleanIp", "")
+        val prefs = FirefoxPrefs(context)
+        val serverHost = cfg.optString("host", "p.m1.fastly-masque.net").ifBlank { "p.m1.fastly-masque.net" }
+        val serverPort = cfg.optInt("port", 2499).takeIf { it > 0 } ?: 2499
+        val protocol = cfg.optString("protocol", "h2").ifBlank { "h2" }
+        val fragment = cfg.optBoolean("fragment", true)
+        val smartBypass = prefs.getSmartBypass()
+        val cleanIp = prefs.getCleanIp()
 
+        FirefoxVpnService.serviceError.value = null
         val intent = Intent(context, FirefoxVpnService::class.java).apply {
-            action = FirefoxVpnService.ACTION_START
+            action = FirefoxVpnService.ACTION_CONNECT
             putExtra(FirefoxVpnService.EXTRA_SERVER_HOST, serverHost)
             putExtra(FirefoxVpnService.EXTRA_SERVER_PORT, serverPort)
             putExtra(FirefoxVpnService.EXTRA_PROTOCOL, protocol)
@@ -86,7 +92,7 @@ class FirefoxCore(private val context: Context) : VpnCore {
                 val rx = (AndroidTrafficStats.getTotalRxBytes() - baseRx).coerceAtLeast(0L)
                 val tx = (AndroidTrafficStats.getTotalTxBytes() - baseTx).coerceAtLeast(0L)
                 _stats.value = TrafficStats(rxBytes = rx, txBytes = tx)
-                delay(1000)
+                delay(1000L)
             }
         }
     }

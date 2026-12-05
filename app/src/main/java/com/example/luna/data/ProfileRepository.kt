@@ -13,6 +13,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class ProfileRepository(context: Context) {
+
     private val prefs = context.getSharedPreferences("luna_profiles", Context.MODE_PRIVATE)
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -25,6 +26,36 @@ class ProfileRepository(context: Context) {
     fun setIranSmartRoutingEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("iran_smart_routing", enabled).apply()
     }
+
+    // Firefox VPN preferences
+    fun getFirefoxServerHost(): String =
+        prefs.getString("firefox_server_host", "p.m1.fastly-masque.net") ?: "p.m1.fastly-masque.net"
+
+    fun setFirefoxServerHost(host: String) {
+        prefs.edit().putString("firefox_server_host", host.trim()).apply()
+    }
+
+    fun isFirefoxFragmentEnabled(): Boolean =
+        prefs.getBoolean("firefox_fragment", true)
+
+    fun setFirefoxFragmentEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("firefox_fragment", enabled).apply()
+    }
+
+    fun getFirefoxProtocol(): String =
+        prefs.getString("firefox_protocol", "h2") ?: "h2"
+
+    fun setFirefoxProtocol(proto: String) {
+        prefs.edit().putString("firefox_protocol", proto.trim()).apply()
+    }
+
+    fun getFirefoxRelayUrl(): String =
+        prefs.getString("firefox_relay_url", "") ?: ""
+
+    fun setFirefoxRelayUrl(url: String) {
+        prefs.edit().putString("firefox_relay_url", url.trim()).apply()
+    }
+
     fun loadProfiles(): List<VpnProfile> {
         val raw = prefs.getString("profiles_json", null)
         if (raw.isNullOrBlank()) {
@@ -37,17 +68,14 @@ class ProfileRepository(context: Context) {
             saveProfiles(listOf(defaultLantern))
             return listOf(defaultLantern)
         }
-
         val array = JSONArray(raw)
         val result = mutableListOf<VpnProfile>()
         var migrated = false
-
         for (i in 0 until array.length()) {
             val obj = array.getJSONObject(i)
             val core = runCatching {
                 VpnCoreType.valueOf(obj.getString("coreType"))
             }.getOrDefault(VpnCoreType.WIREGUARD)
-
             var name = obj.getString("name")
             var content = obj.getString("configContent")
             if (core == VpnCoreType.LANTERN && content.trim() == "proxy=127.0.0.1:8787") {
@@ -55,7 +83,6 @@ class ProfileRepository(context: Context) {
                 content = "auto"
                 migrated = true
             }
-
             result.add(
                 VpnProfile(
                     id = obj.getString("id"),
@@ -66,7 +93,6 @@ class ProfileRepository(context: Context) {
                 )
             )
         }
-
         if (migrated) saveProfiles(result)
         return result
     }

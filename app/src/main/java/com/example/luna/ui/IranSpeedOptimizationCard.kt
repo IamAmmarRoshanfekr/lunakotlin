@@ -26,7 +26,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -43,13 +42,49 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luna.vpn.core.FirefoxVpnService
 import com.luna.vpn.data.FirefoxPrefs
-import firefoxbridge.Firefoxbridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+
+private object FirefoxSpeedBridge {
+    private fun bridgeClass(): Class<*>? = try {
+        Class.forName("firefoxbridge.Firefoxbridge")
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun isFastRunning(): Boolean = try {
+        (bridgeClass()?.getMethod("isFastRunning")?.invoke(null) as? Boolean) ?: false
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun getFastStatsJSON(): String = try {
+        (bridgeClass()?.getMethod("getFastStatsJSON")?.invoke(null) as? String) ?: "{}"
+    } catch (_: Throwable) {
+        "{}"
+    }
+
+    fun scanFastlyCleanIPJSON(
+        dataDir: String,
+        serverHost: String,
+        serverPort: Long,
+        fragment: Boolean
+    ): String {
+        val cls = bridgeClass() ?: error("luna-core.aar not loaded")
+        val method = cls.getMethod(
+            "scanFastlyCleanIPJSON",
+            String::class.java,
+            String::class.java,
+            Long::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType
+        )
+        return (method.invoke(null, dataDir, serverHost, serverPort, fragment) as? String) ?: "[]"
+    }
+}
 
 @Composable
 fun IranSpeedOptimizationCard(
@@ -60,7 +95,6 @@ fun IranSpeedOptimizationCard(
     val context = LocalContext.current
     val prefs = remember { FirefoxPrefs(context) }
     val scope = rememberCoroutineScope()
-    val isRunning by FirefoxVpnService.isRunning.collectAsState()
 
     var smartBypass by remember { mutableStateOf(prefs.getSmartBypass()) }
     var cleanIp by remember { mutableStateOf(prefs.getCleanIp()) }
@@ -70,22 +104,28 @@ fun IranSpeedOptimizationCard(
     var showEditDialog by remember { mutableStateOf(false) }
     var draftIp by remember(cleanIp) { mutableStateOf(cleanIp) }
 
+    var isFastActive by remember { mutableStateOf(false) }
     var poolActive by remember { mutableIntStateOf(0) }
     var dnsCacheHits by remember { mutableLongStateOf(0L) }
     var bypassedFlows by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(isRunning) {
-        while (isRunning) {
-            try {
-                val raw = withContext(Dispatchers.IO) { Firefoxbridge.getFastStatsJSON() }
-                val obj = JSONObject(raw)
-                poolActive = obj.optInt("poolActive", 0)
-                dnsCacheHits = obj.optLong("dnsCacheHits", 0L)
-                bypassedFlows = obj.optLong("bypassedFlows", 0L)
-            } catch (_: Exception) {}
-            delay(2000)
+    LaunchedEffect(Unit) {
+        while (true) {
+            val running = withContext(Dispatchers.IO) { FirefoxSpeedBridge.isFastRunning() }
+            isFastActive = running
+            if (running) {
+                try {
+                    val raw = withContext(Dispatchers.IO) { FirefoxSpeedBridge.getFastStatsJSON() }
+                    val obj = JSONObject(raw)
+                    poolActive = obj.optInt("poolActive", 0)
+                    dnsCacheHits = obj.optLong("dnsCacheHits", 0L)
+                    bypassedFlows = obj.optLong("bypassedFlows", 0L)
+                } catch (_: Exception) {}
+            } else {
+                poolActive = 0
+            }
+            delay(2000L)
         }
-        poolActive = 0
     }
 
     Surface(
@@ -98,7 +138,7 @@ fun IranSpeedOptimizationCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (isRunning) {
+            if (isFastActive) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Color(0xFF2EE59D).copy(alpha = 0.12f),
@@ -167,7 +207,7 @@ fun IranSpeedOptimizationCard(
                             fontSize = 15.sp
                         )
                         Text(
-                            text = if (cleanIp.isBlank()) "Auto DNS (Default)" else cleanIp,
+                            text = cleanIp.ifBlank { "Auto DNS (Default)" },
                             color = if (cleanIp.isBlank()) Color(0xFFA7A1BE) else Color(0xFF2EE59D),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
@@ -214,7 +254,7 @@ fun IranSpeedOptimizationCard(
                             scope.launch {
                                 try {
                                     val raw = withContext(Dispatchers.IO) {
-                                        Firefoxbridge.scanFastlyCleanIPJSON(
+                                        FirefoxSpeedBridge.scanFastlyCleanIPJSON(
                                             context.filesDir.absolutePath,
                                             serverHost.ifBlank { "p.m1.fastly-masque.net" },
                                             serverPort.takeIf { it > 0 }?.toLong() ?: 2499L,
@@ -231,7 +271,7 @@ fun IranSpeedOptimizationCard(
                                         prefs.setCleanIp(ip)
                                         prefs.setCleanIpMs(ms)
                                         FirefoxVpnService.setCleanIpLive(ip)
-                                        scanMessage = "Locked fastest edge: $ip ($ms ms). Reconnect to apply."
+                                        scanMessage = "Fastest edge: $ip ($ms ms). Reconnect to apply."
                                     } else {
                                         scanMessage = "No clean IP responded — keeping Auto DNS."
                                     }
