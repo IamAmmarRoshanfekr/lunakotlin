@@ -336,10 +336,14 @@ class LanternVpnService : VpnService() {
                             if (fd >= 0) protect(fd) else false
                         }
                         "openTun" -> {
-                            val reqMtu = (args?.getOrNull(0) as? Number)?.toInt() ?: userMtu
-                            val effectiveMtu = MtuPrefs.clamp(userMtu.takeIf { it > 0 } ?: reqMtu)
-                            val dnsCsv = (args?.getOrNull(1) as? String).orEmpty()
-                            openLanternTun(effectiveMtu, dnsCsv)
+                            val reqMtu = (args?.getOrNull(0) as? Number)?.toInt() ?: 9000
+                            val addr4Csv = (args?.getOrNull(1) as? String).orEmpty()
+                            val addr6Csv = (args?.getOrNull(2) as? String).orEmpty()
+                            val dnsCsv = (args?.getOrNull(3) as? String).orEmpty()
+                            val route4Csv = (args?.getOrNull(4) as? String).orEmpty()
+                            val route6Csv = (args?.getOrNull(5) as? String).orEmpty()
+                            val effectiveMtu = MtuPrefs.clamp(userMtu.takeIf { it > 0 } ?: reqMtu).coerceAtMost(reqMtu.coerceAtLeast(1280))
+                            openLanternTun(effectiveMtu, addr4Csv, addr6Csv, dnsCsv, route4Csv, route6Csv)
                         }
                         "rawDnsQuery" -> {
                             val query = args?.getOrNull(0) as? ByteArray ?: ByteArray(0)
@@ -392,7 +396,14 @@ class LanternVpnService : VpnService() {
         }
     }
 
-    private fun openLanternTun(mtu: Int, dnsCsv: String): Int {
+    private fun openLanternTun(
+        mtu: Int,
+        addr4Csv: String,
+        addr6Csv: String,
+        dnsCsv: String,
+        route4Csv: String,
+        route6Csv: String
+    ): Int {
         try {
             tunInterface?.close()
         } catch (_: Throwable) {
@@ -402,8 +413,6 @@ class LanternVpnService : VpnService() {
         val builder = Builder()
             .setSession("Luna Lantern")
             .setMtu(mtu)
-            .addAddress("10.10.1.1", 24)
-            .addRoute("0.0.0.0", 0)
             .addDisallowedApplication(packageName)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -413,11 +422,52 @@ class LanternVpnService : VpnService() {
             runCatching { builder.setUnderlyingNetworks(arrayOf(net)) }
         }
 
+        val addrs4 = addr4Csv.split(",").map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf("10.10.1.1/30") }
+        addrs4.forEach { cidr ->
+            val parts = cidr.split("/")
+            val ip = parts.getOrNull(0)?.trim().orEmpty()
+            val prefix = parts.getOrNull(1)?.toIntOrNull() ?: 30
+            if (ip.isNotBlank()) {
+                runCatching { builder.addAddress(ip, prefix) }
+            }
+        }
+
+        val addrs6 = addr6Csv.split(",").map { it.trim() }.filter { it.isNotBlank() }
+        addrs6.forEach { cidr ->
+            val parts = cidr.split("/")
+            val ip = parts.getOrNull(0)?.trim().orEmpty()
+            val prefix = parts.getOrNull(1)?.toIntOrNull() ?: 126
+            if (ip.isNotBlank()) {
+                runCatching { builder.addAddress(ip, prefix) }
+            }
+        }
+
+        val routes4 = route4Csv.split(",").map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf("0.0.0.0/0") }
+        routes4.forEach { cidr ->
+            val parts = cidr.split("/")
+            val ip = parts.getOrNull(0)?.trim().orEmpty()
+            val prefix = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            if (ip.isNotBlank()) {
+                runCatching { builder.addRoute(ip, prefix) }
+            }
+        }
+
+        if (addrs6.isNotEmpty()) {
+            val routes6 = route6Csv.split(",").map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf("::/0") }
+            routes6.forEach { cidr ->
+                val parts = cidr.split("/")
+                val ip = parts.getOrNull(0)?.trim().orEmpty()
+                val prefix = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                if (ip.isNotBlank()) {
+                    runCatching { builder.addRoute(ip, prefix) }
+                }
+            }
+        }
+
         val dnsServers = dnsCsv.split(",")
             .map { it.trim() }
-            .filter { it.isNotBlank() && !it.contains(":") }
+            .filter { it.isNotBlank() }
             .ifEmpty { listOf("10.10.1.2") }
-
         dnsServers.forEach { dns ->
             runCatching { builder.addDnsServer(dns) }
         }
@@ -426,7 +476,6 @@ class LanternVpnService : VpnService() {
         tunInterface = pfd
         return pfd.fd
     }
-
     private fun executeRawDnsQuery(query: ByteArray, fallbackDnsCsv: String): ByteArray {
         if (query.isEmpty()) return ByteArray(0)
 
