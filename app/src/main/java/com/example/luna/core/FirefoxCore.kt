@@ -17,7 +17,6 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 class FirefoxCore(private val context: Context) : VpnCore {
-
     override val type: VpnCoreType = VpnCoreType.FIREFOX
     override val state: StateFlow<VpnState> = FirefoxVpnService.serviceState
     override val lastError: StateFlow<String?> = FirefoxVpnService.serviceError
@@ -25,6 +24,7 @@ class FirefoxCore(private val context: Context) : VpnCore {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _stats = MutableStateFlow(TrafficStats())
     override val stats: StateFlow<TrafficStats> = _stats
+
     private var statsJob: Job? = null
 
     init {
@@ -49,12 +49,15 @@ class FirefoxCore(private val context: Context) : VpnCore {
             FirefoxVpnService.serviceState.value = VpnState.ERROR
             return
         }
+
         val cfg = runCatching { JSONObject(profile.configContent) }.getOrElse { JSONObject() }
         val prefs = FirefoxPrefs(context)
+
         val serverHost = cfg.optString("host", "p.m1.fastly-masque.net").ifBlank { "p.m1.fastly-masque.net" }
         val serverPort = cfg.optInt("port", 2499).takeIf { it > 0 } ?: 2499
         val protocol = cfg.optString("protocol", "h2").ifBlank { "h2" }
         val fragment = cfg.optBoolean("fragment", true)
+        val relayUrl = cfg.optString("relayUrl", "")
         val smartBypass = prefs.getSmartBypass()
         val cleanIp = prefs.getCleanIp()
 
@@ -65,6 +68,7 @@ class FirefoxCore(private val context: Context) : VpnCore {
             putExtra(FirefoxVpnService.EXTRA_SERVER_PORT, serverPort)
             putExtra(FirefoxVpnService.EXTRA_PROTOCOL, protocol)
             putExtra(FirefoxVpnService.EXTRA_FRAGMENT, fragment)
+            putExtra(FirefoxVpnService.EXTRA_RELAY_URL, relayUrl)
             putExtra(FirefoxVpnService.EXTRA_SMART_BYPASS, smartBypass)
             putExtra(FirefoxVpnService.EXTRA_CLEAN_IP, cleanIp)
         }

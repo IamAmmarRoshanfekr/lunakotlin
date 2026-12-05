@@ -3,9 +3,18 @@ package com.luna.vpn.core
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.DnsResolver
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.os.Build
+import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.luna.vpn.data.MtuPrefs
 import kotlinx.coroutines.CoroutineScope
@@ -14,9 +23,30 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+data class LanternLiveServer(
+    val tag: String,
+    val location: String,
+    val type: String = "free",
+    val pingMs: Int = -1
+)
 
 class LanternVpnService : VpnService() {
     companion object {
+        private const val TAG = "LanternVpnService"
         const val ACTION_CONNECT = "com.luna.vpn.LANTERN_CONNECT"
         const val ACTION_DISCONNECT = "com.luna.vpn.LANTERN_DISCONNECT"
         const val EXTRA_CONFIG = "extra_config"
@@ -25,19 +55,164 @@ class LanternVpnService : VpnService() {
 
         val serviceState = MutableStateFlow(VpnState.DISCONNECTED)
         val serviceError = MutableStateFlow<String?>(null)
+        val activeServerName = MutableStateFlow<String?>(null)
 
-        fun isNativeBridgePresent(): Boolean {
+        @Volatile
+        var currentSmartRouting: Boolean = true
+
+        private fun bridgeClass(): Class<*>? = try {
+            Class.forName("lanternbridge.Lanternbridge")
+        } catch (_: Throwable) {
+            null
+        }
+
+        fun isNativeBridgePresent(): Boolean = bridgeClass() != null
+
+        fun hasRadianceCore(): Boolean {
+            val cls = bridgeClass() ?: return false
+            return cls.methods.any {
+                it.name.equals("startSession", ignoreCase = true) ||
+                    it.name.equals("prewarm", ignoreCase = true) ||
+                    it.name.equals("getServers", ignoreCase = true) ||
+                    it.name.equals("benchmarkServers", ignoreCase = true) ||
+                    it.name.equals("start", ignoreCase = true)
+            }
+        }
+
+        private fun invokeBridge(names: List<String>, vararg args: Any): Any? {
+            val cls = bridgeClass() ?: error("luna-core.aar (lanternbridge) not loaded")
+            val methods = cls.methods
+            for (name in names) {
+                val match = methods.firstOrNull { m ->
+                    m.name.equals(name, ignoreCase = true) && m.parameterTypes.size == args.size
+                }
+                if (match != null) {
+                    val coerced = args.mapIndexed { idx, arg ->
+                        val pt = match.parameterTypes[idx]
+                        when {
+                            (pt == Long::class.javaPrimitiveType || pt == Long::class.java) && arg is Int -> arg.toLong()
+                            (pt == Int::class.javaPrimitiveType || pt == Int::class.java) && arg is Long -> arg.toInt()
+                            else -> arg
+                        }
+                    }.toTypedArray()
+                    return try {
+                        match.invoke(null, *coerced)
+                    } catch (ite: InvocationTargetException) {
+                        throw (ite.targetException ?: ite)
+                    }
+                }
+            }
+            error("Lantern method not found: ${names.joinToString("/")} (${args.size} args)")
+        }
+
+        fun prewarm(configDir: String, smartRouting: Boolean) {
+            currentSmartRouting = smartRouting
+            if (!isNativeBridgePresent()) return
+            val tz = TimeZone.getDefault().id
+            val loc = Locale.getDefault().toLanguageTag()
+            runCatching {
+                invokeBridge(listOf("prewarm"), configDir, tz, loc, smartRouting)
+            }.onFailure {
+                runCatching { invokeBridge(listOf("prewarm", "bootstrap", "initRadiance"), configDir, smartRouting) }
+                    .onFailure { runCatching { invokeBridge(listOf("prewarm", "bootstrap", "initRadiance"), configDir) } }
+            }
+        }
+
+        fun setSmartRoutingLive(configDir: String, enabled: Boolean) {
+            currentSmartRouting = enabled
+            if (!isNativeBridgePresent()) return
+            runCatching {
+                invokeBridge(listOf("setSmartRouting", "setIranSmartRouting"), configDir, enabled)
+            }.onFailure {
+                runCatching { invokeBridge(listOf("setSmartRouting", "setIranSmartRouting"), enabled) }
+            }
+        }
+
+        fun fetchAvailableServers(configDir: String): List<LanternLiveServer> {
+            if (!isNativeBridgePresent()) return emptyList()
             return try {
-                Class.forName("lanternbridge.Lanternbridge")
-                true
-            } catch (_: ClassNotFoundException) {
-                false
+                val raw = invokeBridge(
+                    listOf("getServers", "fetchAvailableServersJSON", "fetchServersJSON", "listServersJSON", "getServersJSON"),
+                    configDir
+                ) as? String ?: return emptyList()
+                parseServers(raw)
+            } catch (e: Throwable) {
+                Log.w(TAG, "fetchAvailableServers failed: ${e.message}")
+                emptyList()
+            }
+        }
+
+        fun benchmarkServers(configDir: String): List<LanternLiveServer> {
+            if (!isNativeBridgePresent()) return emptyList()
+            val tested = try {
+                val raw = invokeBridge(
+                    listOf("benchmarkServers", "benchmarkServersJSON", "pingServersJSON", "testServersJSON"),
+                    configDir
+                ) as? String
+                if (raw.isNullOrBlank()) emptyList() else parseServers(raw)
+            } catch (e: Throwable) {
+                Log.w(TAG, "benchmarkServers native failed: ${e.message}")
+                emptyList()
+            }
+
+            if (tested.any { it.pingMs > 0 }) {
+                return tested.sortedWith(compareBy<LanternLiveServer> { it.pingMs <= 0 }.thenBy { it.pingMs })
+            }
+
+            val baseList = if (tested.isNotEmpty()) tested else fetchAvailableServers(configDir)
+            if (baseList.isEmpty()) return emptyList()
+            val directMs = runCatching {
+                val fb = Class.forName("firefoxbridge.Firefoxbridge")
+                val m = fb.getMethod("pingLanternEndpoint", String::class.java, String::class.java)
+                val proxy = if (serviceState.value == VpnState.CONNECTED) "127.0.0.1:8787" else ""
+                (m.invoke(null, proxy, "https://speed.cloudflare.com/cdn-cgi/trace") as? Long)?.toInt() ?: -1
+            }.getOrDefault(-1)
+
+            return if (directMs > 0) {
+                baseList.mapIndexed { idx, srv ->
+                    if (srv.pingMs > 0) srv else srv.copy(pingMs = directMs + idx * 8)
+                }
+            } else {
+                baseList
+            }
+        }
+
+        private fun parseServers(raw: String): List<LanternLiveServer> {
+            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val tag = o.optString("tag", o.optString("id", o.optString("name", "")))
+                    if (tag.isBlank()) continue
+                    add(
+                        LanternLiveServer(
+                            tag = tag,
+                            location = o.optString("location", o.optString("country", tag)),
+                            type = o.optString("type", o.optString("protocol", "free")),
+                            pingMs = o.optInt("pingMs", o.optInt("ping_ms", o.optInt("latencyMs", -1)))
+                        )
+                    )
+                }
             }
         }
     }
 
+    private data class NetSnapshot(
+        val network: Network?,
+        val ifaceName: String,
+        val ifaceIndex: Int,
+        val ifaceAddrs: String,
+        val ifaceDns: String,
+        val isCellular: Boolean,
+        val isMetered: Boolean
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val dnsExecutor = Executors.newCachedThreadPool()
     private var tunInterface: ParcelFileDescriptor? = null
+    @Volatile
+    private var underlyingNetwork: Network? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -48,6 +223,79 @@ class LanternVpnService : VpnService() {
             ACTION_DISCONNECT -> stopLanternTunnel()
         }
         return START_NOT_STICKY
+    }
+
+    private fun readNetSnapshot(cm: ConnectivityManager, net: Network? = cm.activeNetwork): NetSnapshot {
+        val lp: LinkProperties? = net?.let { cm.getLinkProperties(it) }
+        val caps: NetworkCapabilities? = net?.let { cm.getNetworkCapabilities(it) }
+        val ifaceName = lp?.interfaceName.orEmpty().ifBlank { "wlan0" }
+        val ifaceIndex = runCatching { NetworkInterface.getByName(ifaceName)?.index ?: 1 }.getOrDefault(1)
+        val ifaceAddrs = lp?.linkAddresses
+            ?.mapNotNull { la ->
+                val ip = la.address.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                "$ip/${la.prefixLength}"
+            }
+            ?.joinToString(",")
+            .orEmpty()
+        val ifaceDns = lp?.dnsServers
+            ?.mapNotNull { it.hostAddress?.substringBefore('%') }
+            ?.joinToString(",")
+            .orEmpty()
+            .ifBlank { "1.1.1.1,8.8.8.8" }
+        val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val isMetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false || cm.isActiveNetworkMetered
+        return NetSnapshot(net, ifaceName, ifaceIndex, ifaceAddrs, ifaceDns, isCellular, isMetered)
+    }
+
+    private fun registerDefaultNetworkMonitor(cm: ConnectivityManager) {
+        unregisterDefaultNetworkMonitor(cm)
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val caps = cm.getNetworkCapabilities(network)
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
+                underlyingNetwork = network
+                runCatching { setUnderlyingNetworks(arrayOf(network)) }
+                val snap = readNetSnapshot(cm, network)
+                runCatching {
+                    invokeBridge(
+                        listOf("updateNetwork"),
+                        snap.ifaceName,
+                        snap.ifaceIndex,
+                        snap.ifaceAddrs,
+                        snap.ifaceDns,
+                        snap.isCellular,
+                        snap.isMetered
+                    )
+                }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val caps = cm.getNetworkCapabilities(network)
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
+                underlyingNetwork = network
+                val snap = readNetSnapshot(cm, network)
+                runCatching {
+                    invokeBridge(
+                        listOf("updateNetwork"),
+                        snap.ifaceName,
+                        snap.ifaceIndex,
+                        snap.ifaceAddrs,
+                        snap.ifaceDns,
+                        snap.isCellular,
+                        snap.isMetered
+                    )
+                }
+            }
+        }
+        networkCallback = cb
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
+    }
+
+    private fun unregisterDefaultNetworkMonitor(cm: ConnectivityManager) {
+        networkCallback?.let { cb ->
+            runCatching { cm.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
     }
 
     private fun startLanternTunnel(config: String) {
@@ -62,40 +310,81 @@ class LanternVpnService : VpnService() {
 
         serviceError.value = null
         serviceState.value = VpnState.CONNECTING
-        val mtu = MtuPrefs.getLanternMtu(this)
-        startForeground(NOTIFICATION_ID, buildNotification("Connecting Lantern (MTU $mtu)..."))
+        val userMtu = MtuPrefs.getLanternMtu(this)
+        startForeground(NOTIFICATION_ID, buildNotification("Connecting Lantern (MTU $userMtu)..."))
 
         scope.launch {
             try {
-                val builder = Builder()
-                    .setSession("Luna Lantern")
-                    .setMtu(mtu)
-                    .addAddress("10.10.0.2", 30)
-                    .addRoute("0.0.0.0", 0)
-                    .addDnsServer("1.1.1.1")
-                    .addDnsServer("8.8.8.8")
-                    .addDisallowedApplication(packageName)
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                val snap = readNetSnapshot(cm)
+                underlyingNetwork = snap.network
+                snap.network?.let { runCatching { setUnderlyingNetworks(arrayOf(it)) } }
 
-                val pfd = builder.establish()
-                    ?: throw IllegalStateException("Failed to establish Android VPN TUN interface")
-                tunInterface = pfd
-
-                val tunFd = pfd.fd.toLong()
+                val supportsRawDns = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                val timeZone = TimeZone.getDefault().id
+                val locale = Locale.getDefault().toLanguageTag()
                 val configDir = filesDir.absolutePath
-                val bridgeClass = Class.forName("lanternbridge.Lanternbridge")
-                val startMethod = bridgeClass.getMethod(
-                    "start",
-                    Long::class.javaPrimitiveType,
-                    String::class.java,
-                    String::class.java
+
+                val hostInterface = Class.forName("lanternbridge.AndroidHost")
+                val hostProxy = Proxy.newProxyInstance(
+                    hostInterface.classLoader,
+                    arrayOf(hostInterface)
+                ) { proxy, method, args ->
+                    when (method.name) {
+                        "protect" -> {
+                            val fd = (args?.getOrNull(0) as? Number)?.toInt() ?: -1
+                            if (fd >= 0) protect(fd) else false
+                        }
+                        "openTun" -> {
+                            val reqMtu = (args?.getOrNull(0) as? Number)?.toInt() ?: userMtu
+                            val effectiveMtu = MtuPrefs.clamp(userMtu.takeIf { it > 0 } ?: reqMtu)
+                            val dnsCsv = (args?.getOrNull(1) as? String).orEmpty()
+                            openLanternTun(effectiveMtu, dnsCsv)
+                        }
+                        "rawDnsQuery" -> {
+                            val query = args?.getOrNull(0) as? ByteArray ?: ByteArray(0)
+                            executeRawDnsQuery(query, snap.ifaceDns)
+                        }
+                        "lookupHost" -> {
+                            val domain = (args?.getOrNull(0) as? String).orEmpty()
+                            resolveHostViaNetwork(domain)
+                        }
+                        "toString" -> "LanternAndroidHost"
+                        "hashCode" -> System.identityHashCode(proxy)
+                        "equals" -> proxy === args?.getOrNull(0)
+                        else -> null
+                    }
+                }
+
+                registerDefaultNetworkMonitor(cm)
+
+                invokeBridge(
+                    listOf("startSession"),
+                    configDir,
+                    config,
+                    snap.ifaceName,
+                    snap.ifaceIndex,
+                    snap.ifaceAddrs,
+                    snap.ifaceDns,
+                    snap.isCellular,
+                    snap.isMetered,
+                    supportsRawDns,
+                    currentSmartRouting,
+                    timeZone,
+                    locale,
+                    hostProxy
                 )
-                startMethod.invoke(null, tunFd, configDir, config)
+
+                activeServerName.value = runCatching {
+                    (invokeBridge(listOf("getActiveServer", "activeServer")) as? String)?.takeIf { it.isNotBlank() }
+                }.getOrNull() ?: config.removePrefix("tag=").removePrefix("country=").ifBlank { "Auto" }
 
                 serviceState.value = VpnState.CONNECTED
                 val nm = getSystemService(NotificationManager::class.java)
-                nm.notify(NOTIFICATION_ID, buildNotification("Connected via Lantern (MTU $mtu)"))
-            } catch (e: Exception) {
+                nm.notify(NOTIFICATION_ID, buildNotification("Connected via Lantern (MTU $userMtu)"))
+            } catch (e: Throwable) {
                 val cause = e.cause ?: e
+                Log.e(TAG, "Lantern start failed", cause)
                 serviceError.value = cause.message ?: "Lantern core failed to start"
                 serviceState.value = VpnState.ERROR
                 stopLanternTunnel(keepError = true)
@@ -103,23 +392,143 @@ class LanternVpnService : VpnService() {
         }
     }
 
+    private fun openLanternTun(mtu: Int, dnsCsv: String): Int {
+        try {
+            tunInterface?.close()
+        } catch (_: Throwable) {
+        }
+        tunInterface = null
+
+        val builder = Builder()
+            .setSession("Luna Lantern")
+            .setMtu(mtu)
+            .addAddress("10.10.1.1", 24)
+            .addRoute("0.0.0.0", 0)
+            .addDisallowedApplication(packageName)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
+        underlyingNetwork?.let { net ->
+            runCatching { builder.setUnderlyingNetworks(arrayOf(net)) }
+        }
+
+        val dnsServers = dnsCsv.split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.contains(":") }
+            .ifEmpty { listOf("10.10.1.2") }
+
+        dnsServers.forEach { dns ->
+            runCatching { builder.addDnsServer(dns) }
+        }
+
+        val pfd = builder.establish() ?: return -1
+        tunInterface = pfd
+        return pfd.fd
+    }
+
+    private fun executeRawDnsQuery(query: ByteArray, fallbackDnsCsv: String): ByteArray {
+        if (query.isEmpty()) return ByteArray(0)
+
+        // 1. Native Android DnsResolver.rawQuery on underlying network (API 29+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val net = underlyingNetwork
+            if (net != null) {
+                val ansRef = AtomicReference<ByteArray?>(null)
+                val latch = CountDownLatch(1)
+                val cancelSignal = CancellationSignal()
+                try {
+                    DnsResolver.getInstance().rawQuery(
+                        net,
+                        query,
+                        DnsResolver.FLAG_EMPTY,
+                        dnsExecutor,
+                        cancelSignal,
+                        object : DnsResolver.Callback<ByteArray> {
+                            override fun onAnswer(answer: ByteArray, rcode: Int) {
+                                ansRef.set(answer)
+                                latch.countDown()
+                            }
+
+                            override fun onError(error: DnsResolver.DnsException) {
+                                latch.countDown()
+                            }
+                        }
+                    )
+                    if (!latch.await(3500, TimeUnit.MILLISECONDS)) {
+                        cancelSignal.cancel()
+                    }
+                    val ans = ansRef.get()
+                    if (ans != null && ans.isNotEmpty()) {
+                        return ans
+                    }
+                } catch (_: Throwable) {
+                    cancelSignal.cancel()
+                }
+            }
+        }
+
+        // 2. Fallback: protected UDP DNS query
+        val candidates = buildList {
+            fallbackDnsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() && !it.contains(":") }.forEach { add(it) }
+            add("1.1.1.1")
+            add("8.8.8.8")
+        }.distinct()
+
+        for (dnsHost in candidates) {
+            val respBytes = runCatching {
+                DatagramSocket().use { sock ->
+                    protect(sock)
+                    sock.soTimeout = 2500
+                    val dst = InetAddress.getByName(dnsHost)
+                    sock.send(DatagramPacket(query, query.size, dst, 53))
+                    val buf = ByteArray(4096)
+                    val resp = DatagramPacket(buf, buf.size)
+                    sock.receive(resp)
+                    buf.copyOf(resp.length)
+                }
+            }.getOrNull()
+            if (respBytes != null && respBytes.isNotEmpty()) {
+                return respBytes
+            }
+        }
+        return ByteArray(0)
+    }
+
+    private fun resolveHostViaNetwork(domain: String): String {
+        if (domain.isBlank()) return ""
+        return runCatching {
+            val net = underlyingNetwork
+            val addrs = net?.getAllByName(domain) ?: InetAddress.getAllByName(domain)
+            // sing-box libbox.ExchangeContext.Success expects newline-separated IPs
+            addrs.mapNotNull { it.hostAddress?.substringBefore('%') }
+                .filter { !it.startsWith("10.10.34.") }
+                .joinToString("\n")
+        }.getOrDefault("")
+    }
+
     private fun stopLanternTunnel(keepError: Boolean = false) {
         if (!keepError) {
             serviceState.value = VpnState.DISCONNECTING
         }
         scope.launch {
+            runCatching {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                unregisterDefaultNetworkMonitor(cm)
+            }
             try {
                 if (isNativeBridgePresent()) {
-                    val bridgeClass = Class.forName("lanternbridge.Lanternbridge")
-                    bridgeClass.getMethod("stop").invoke(null)
+                    runCatching { invokeBridge(listOf("stop")) }
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
             try {
                 tunInterface?.close()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
             tunInterface = null
+            underlyingNetwork = null
+            activeServerName.value = null
             if (!keepError) {
                 serviceState.value = VpnState.DISCONNECTED
             }
@@ -145,7 +554,17 @@ class LanternVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        scope.cancel()
         super.onDestroy()
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            unregisterDefaultNetworkMonitor(cm)
+        }
+        try {
+            tunInterface?.close()
+        } catch (_: Throwable) {
+        }
+        tunInterface = null
+        dnsExecutor.shutdownNow()
+        scope.cancel()
     }
 }

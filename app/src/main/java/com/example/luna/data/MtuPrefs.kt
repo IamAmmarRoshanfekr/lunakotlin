@@ -6,9 +6,9 @@ object MtuPrefs {
     private const val PREFS_NAME = "luna_mtu_prefs"
 
     const val MIN_MTU = 1280
-    const val MAX_MTU = 1500
+    const val MAX_MTU = 9000
 
-    const val DEFAULT_LANTERN_MTU = 1500
+    const val DEFAULT_LANTERN_MTU = 9000
     const val DEFAULT_WIREGUARD_MTU = 1280
     const val DEFAULT_FIREFOX_MTU = 1500
 

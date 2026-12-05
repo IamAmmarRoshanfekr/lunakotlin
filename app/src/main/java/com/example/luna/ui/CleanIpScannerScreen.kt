@@ -15,8 +15,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,6 +32,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.luna.vpn.core.FirefoxVpnService
+import com.luna.vpn.core.VpnState
+import com.luna.vpn.data.CleanIpEntry
+import com.luna.vpn.data.CleanIpVault
 import com.luna.vpn.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -39,7 +45,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.ceil
 
-data class ScannedCleanIp(
+private data class ScannedCleanIp(
     val ip: String,
     val latencyMs: Long,
     val colo: String,
@@ -61,26 +67,30 @@ private data class ScanUiStatus(
 )
 
 @Composable
-fun CleanIpScannerScreen(
+fun CleanIpScannerPage(
+    vpnState: VpnState,
+    onDisconnectVpn: () -> Unit,
     onBack: () -> Unit,
-    onApplyCleanIp: ((provider: String, ip: String) -> Unit)? = null
+    onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val vault = remember { CleanIpVault(context) }
 
     var provider by remember { mutableStateOf("cloudflare") }
     var targetCount by remember { mutableIntStateOf(300) }
     var customCountText by remember { mutableStateOf("300") }
     var maxLatencyMs by remember { mutableIntStateOf(1500) }
     var fetchCommunityRepos by remember { mutableStateOf(true) }
-    var useFragment by remember { mutableStateOf(false) } // OFF for Cloudflare, auto-ON for Fastly
+    var useFragment by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf(ScanUiStatus()) }
-    var bannerMsg by remember { mutableStateOf<String?>(null) }
+    var vaultEntries by remember { mutableStateOf(vault.loadVault()) }
+    var activeCfIp by remember { mutableStateOf(vault.getActiveIp("CLOUDFLARE")) }
+    var activeFastlyIp by remember { mutableStateOf(vault.getActiveIp("FASTLY")) }
 
     val workers = 24
     val countPresets = listOf(50, 150, 300, 500, 1000)
 
-    // Pre-scan estimated time range (ping-only, 24 concurrent workers, ~1.0s–1.8s avg probe)
     val estMinSec = remember(targetCount) {
         ceil((targetCount.toDouble() / workers) * 0.9).toInt().coerceAtLeast(3)
     }
@@ -88,7 +98,6 @@ fun CleanIpScannerScreen(
         ceil((targetCount.toDouble() / workers) * 1.7).toInt().coerceAtLeast(estMinSec + 3)
     }
 
-    // Live polling loop while scan is running
     LaunchedEffect(status.running) {
         while (status.running) {
             val snap = withContext(Dispatchers.IO) { readNativeScanStatus() }
@@ -98,7 +107,6 @@ fun CleanIpScannerScreen(
         }
     }
 
-    // Initial check on screen open
     LaunchedEffect(Unit) {
         status = withContext(Dispatchers.IO) { readNativeScanStatus() }
     }
@@ -107,7 +115,6 @@ fun CleanIpScannerScreen(
         val safeCount = (customCountText.toIntOrNull() ?: targetCount).coerceIn(10, 3000)
         targetCount = safeCount
         customCountText = safeCount.toString()
-        bannerMsg = null
 
         scope.launch {
             val err = withContext(Dispatchers.IO) {
@@ -121,7 +128,7 @@ fun CleanIpScannerScreen(
                 )
             }
             if (err != null) {
-                bannerMsg = "Scan error: $err"
+                onMessage("Scan error: $err")
             } else {
                 status = status.copy(
                     running = true,
@@ -132,7 +139,7 @@ fun CleanIpScannerScreen(
                     elapsedSec = 0,
                     etaSec = estMaxSec.toLong(),
                     sourceInfo = if (provider == "cloudflare" && fetchCommunityRepos)
-                        "Fetching fresh Cloudflare repos..." else "Preparing IP ranges...",
+                        "Fetching live Cloudflare repos..." else "Preparing IP ranges...",
                     error = "",
                     results = emptyList()
                 )
@@ -147,33 +154,31 @@ fun CleanIpScannerScreen(
         }
     }
 
-    fun saveAndApplyIp(entry: ScannedCleanIp) {
-        // Persist in Shared Clean IP Vault prefs so Lantern / Firefox / future cores can read it
-        val vaultPrefs = context.getSharedPreferences("luna_clean_ip_vault", Context.MODE_PRIVATE)
-        val listKey = if (entry.provider == "fastly") "fastly_ips" else "cloudflare_ips"
-        val activeKey = if (entry.provider == "fastly") "active_fastly_ip" else "active_cloudflare_ip"
-        val existing = runCatching {
-            val arr = JSONArray(vaultPrefs.getString(listKey, "[]") ?: "[]")
-            MutableList(arr.length()) { arr.getString(it) }
-        }.getOrDefault(mutableListOf())
-        existing.remove(entry.ip)
-        existing.add(0, entry.ip)
-        val trimmed = existing.take(30)
-        val outArr = JSONArray()
-        trimmed.forEach { outArr.put(it) }
-        vaultPrefs.edit()
-            .putString(listKey, outArr.toString())
-            .putString(activeKey, entry.ip)
-            .apply()
-
-        onApplyCleanIp?.invoke(entry.provider, entry.ip)
-        bannerMsg = "Saved ${entry.ip} (${entry.latencyMs} ms, ${entry.colo}) to Luna Vault"
+    fun applyAndSave(ip: String, prov: String, latencyMs: Int, colo: String) {
+        val provKey = prov.uppercase()
+        vaultEntries = vault.saveEntry(
+            CleanIpEntry(
+                ip = ip,
+                provider = provKey,
+                latencyMs = latencyMs,
+                colo = colo
+            )
+        )
+        vault.setActiveIp(provKey, ip, latencyMs)
+        if (provKey == "FASTLY") {
+            activeFastlyIp = ip
+            FirefoxVpnService.setCleanIpLive(ip)
+            onMessage("Applied $ip ($latencyMs ms) to Firefox VPN & Vault")
+        } else {
+            activeCfIp = ip
+            onMessage("Saved $ip ($latencyMs ms, $colo) as active Cloudflare Clean IP")
+        }
     }
 
     fun copyIp(ip: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("Clean IP", ip))
-        bannerMsg = "Copied $ip"
+        onMessage("Copied $ip")
     }
 
     Box(
@@ -185,10 +190,9 @@ fun CleanIpScannerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 16.dp, bottom = 36.dp),
+            contentPadding = PaddingValues(top = 14.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top Bar
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -196,11 +200,7 @@ fun CleanIpScannerScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White
-                        )
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -210,7 +210,7 @@ fun CleanIpScannerScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Ping-only • Fresh community repos • No download test",
+                            text = "Ping-only • Live community repos • No download test",
                             color = LunaTextMuted,
                             fontSize = 12.sp
                         )
@@ -218,7 +218,34 @@ fun CleanIpScannerScreen(
                 }
             }
 
-            // Provider Switch (Cloudflare / Fastly)
+            // Warn if VPN is connected while scanning
+            if (vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(LunaAmber.copy(alpha = 0.14f))
+                            .border(1.dp, LunaAmber.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Warning, null, tint = LunaAmber, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "Disconnect VPN before scanning for real Iran clean IPs.",
+                            color = LunaAmber,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onDisconnectVpn) {
+                            Text("Disconnect", color = LunaRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            // Provider Switch
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -235,11 +262,7 @@ fun CleanIpScannerScreen(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(if (selected) LunaAccent else LunaGlass)
-                                .border(
-                                    1.dp,
-                                    if (selected) LunaAccent else LunaBorder,
-                                    RoundedCornerShape(14.dp)
-                                )
+                                .border(1.dp, if (selected) LunaAccent else LunaBorder, RoundedCornerShape(14.dp))
                                 .clickable(enabled = !status.running) {
                                     provider = id
                                     useFragment = (id == "fastly")
@@ -257,7 +280,7 @@ fun CleanIpScannerScreen(
                 }
             }
 
-            // IP Count & Estimated Scan Time Card
+            // Scan Config & ETA Card
             item {
                 Column(
                     modifier = Modifier
@@ -273,12 +296,7 @@ fun CleanIpScannerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "IPs to Scan",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Text("IPs to Scan", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         Text(
                             text = "Est. ${formatDuration(estMinSec)}–${formatDuration(estMaxSec)} • Ping Only",
                             color = LunaCyan,
@@ -288,7 +306,6 @@ fun CleanIpScannerScreen(
                         )
                     }
 
-                    // Preset chips
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -301,11 +318,7 @@ fun CleanIpScannerScreen(
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (selected) LunaAccent else LunaGlassElevated)
-                                    .border(
-                                        1.dp,
-                                        if (selected) LunaAccent else LunaBorder,
-                                        RoundedCornerShape(10.dp)
-                                    )
+                                    .border(1.dp, if (selected) LunaAccent else LunaBorder, RoundedCornerShape(10.dp))
                                     .clickable(enabled = !status.running) {
                                         targetCount = preset
                                         customCountText = preset.toString()
@@ -323,7 +336,6 @@ fun CleanIpScannerScreen(
                         }
                     }
 
-                    // Custom IP Count + Max Ping Filter
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -351,7 +363,6 @@ fun CleanIpScannerScreen(
                                 unfocusedLabelColor = LunaTextMuted
                             )
                         )
-
                         OutlinedTextField(
                             value = maxLatencyMs.toString(),
                             onValueChange = { txt ->
@@ -375,7 +386,6 @@ fun CleanIpScannerScreen(
                         )
                     }
 
-                    // Toggles
                     if (provider == "cloudflare") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -384,11 +394,7 @@ fun CleanIpScannerScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Fetch Live Community Repos", color = Color.White, fontSize = 13.sp)
-                                Text(
-                                    "vfarid, ircfspace, CFScanner + official CF CIDRs",
-                                    color = LunaTextMuted,
-                                    fontSize = 11.sp
-                                )
+                                Text("vfarid, ircfspace, CFScanner + CF CIDRs", color = LunaTextMuted, fontSize = 11.sp)
                             }
                             Switch(
                                 checked = fetchCommunityRepos,
@@ -419,22 +425,16 @@ fun CleanIpScannerScreen(
                         )
                     }
 
-                    // Start / Stop Button
                     Button(
                         onClick = { if (status.running) stopScan() else startScan() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (status.running) LunaRed else LunaGreen,
                             contentColor = Color(0xFF07111A)
                         )
                     ) {
-                        Icon(
-                            imageVector = if (status.running) Icons.Default.Stop else Icons.Default.PlayArrow,
-                            contentDescription = null
-                        )
+                        Icon(if (status.running) Icons.Default.Stop else Icons.Default.PlayArrow, null)
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = if (status.running) "Stop Scan" else "Start Ping Scan ($targetCount IPs)",
@@ -445,7 +445,7 @@ fun CleanIpScannerScreen(
                 }
             }
 
-            // Live Progress & ETA Card
+            // Live Progress & ETA
             if (status.running || status.scanned > 0 || status.sourceInfo.isNotBlank()) {
                 item {
                     val progress = if (status.total > 0)
@@ -461,10 +461,7 @@ fun CleanIpScannerScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(
                                 text = "Scanned ${status.scanned} / ${status.total}  •  Clean: ${status.cleanCount}",
                                 color = Color.White,
@@ -473,8 +470,7 @@ fun CleanIpScannerScreen(
                                 fontFamily = FontFamily.Monospace
                             )
                             Text(
-                                text = if (status.running)
-                                    "~${formatDuration(status.etaSec.toInt())} left"
+                                text = if (status.running) "~${formatDuration(status.etaSec.toInt())} left"
                                 else "Done in ${formatDuration(status.elapsedSec.toInt())}",
                                 color = if (status.running) LunaCyan else LunaGreen,
                                 fontSize = 12.sp,
@@ -482,70 +478,37 @@ fun CleanIpScannerScreen(
                                 fontFamily = FontFamily.Monospace
                             )
                         }
-
                         LinearProgressIndicator(
                             progress = { progress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(4.dp)),
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
                             color = if (status.cleanCount > 0) LunaGreen else LunaCyan,
                             trackColor = LunaBgTop
                         )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = status.sourceInfo.ifBlank { "Ready" },
-                                color = LunaTextMuted,
-                                fontSize = 11.sp
-                            )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(status.sourceInfo.ifBlank { "Ready" }, color = LunaTextMuted, fontSize = 11.sp)
                             if (status.running) {
                                 Text(
-                                    text = "Elapsed ${formatDuration(status.elapsedSec.toInt())}",
+                                    "Elapsed ${formatDuration(status.elapsedSec.toInt())}",
                                     color = LunaTextMuted,
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace
                                 )
                             }
                         }
-
                         if (status.error.isNotBlank()) {
-                            Text(
-                                text = status.error,
-                                color = LunaRed,
-                                fontSize = 12.sp
-                            )
+                            Text(status.error, color = LunaRed, fontSize = 12.sp)
                         }
                     }
                 }
             }
 
-            if (bannerMsg != null) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(LunaGreen.copy(alpha = 0.14f))
-                            .border(1.dp, LunaGreen.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Text(text = bannerMsg!!, color = LunaGreen, fontSize = 12.sp)
-                    }
-                }
-            }
-
-            // Clean IP Results (Sorted by Lowest Ping)
-            items(status.results, key = { it.ip }) { entry ->
+            // Live Scan Results
+            items(status.results, key = { "scan_${it.provider}_${it.ip}" }) { entry ->
                 val pingColor = when {
                     entry.latencyMs <= 350 -> LunaGreen
                     entry.latencyMs <= 800 -> LunaCyan
                     else -> LunaAmber
                 }
-
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -557,10 +520,7 @@ fun CleanIpScannerScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = entry.ip,
                                 color = Color.White,
@@ -574,13 +534,7 @@ fun CleanIpScannerScreen(
                                     .background(LunaGlassElevated)
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
-                                Text(
-                                    text = entry.colo,
-                                    color = LunaCyan,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace
-                                )
+                                Text(entry.colo, color = LunaCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                             }
                         }
                         Text(
@@ -590,29 +544,67 @@ fun CleanIpScannerScreen(
                             fontFamily = FontFamily.Monospace
                         )
                     }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         IconButton(onClick = { copyIp(entry.ip) }) {
-                            Icon(
-                                imageVector = Icons.Default.ContentCopy,
-                                contentDescription = "Copy",
-                                tint = LunaTextMuted,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Default.ContentCopy, "Copy", tint = LunaTextMuted, modifier = Modifier.size(18.dp))
                         }
                         Button(
-                            onClick = { saveAndApplyIp(entry) },
+                            onClick = { applyAndSave(entry.ip, entry.provider, entry.latencyMs.toInt(), entry.colo) },
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = LunaAccent),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
+                            Icon(Icons.Default.CheckCircle, null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Use", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // Saved Vault Section
+            if (vaultEntries.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Saved Clean IP Vault (${vaultEntries.size})",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+                items(vaultEntries, key = { "vault_${it.provider}_${it.ip}" }) { v ->
+                    val isActive = (v.provider == "FASTLY" && v.ip == activeFastlyIp) ||
+                        (v.provider == "CLOUDFLARE" && v.ip == activeCfIp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (isActive) LunaAccent.copy(alpha = 0.14f) else LunaGlass)
+                            .border(1.dp, if (isActive) LunaAccent else LunaBorder, RoundedCornerShape(14.dp))
+                            .clickable { applyAndSave(v.ip, v.provider, v.latencyMs, v.colo) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "${v.ip}  (${v.provider})",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Text(
+                                text = "${if (v.latencyMs > 0) "${v.latencyMs} ms" else "Saved"}${if (v.colo.isNotBlank()) " • ${v.colo}" else ""}",
+                                color = if (isActive) LunaGreen else LunaTextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (isActive) {
+                            Text("ACTIVE", color = LunaGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                        IconButton(onClick = { vaultEntries = vault.removeEntry(v.ip, v.provider) }) {
+                            Icon(Icons.Default.DeleteOutline, "Remove", tint = LunaTextMuted, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -647,7 +639,7 @@ private fun startNativeCleanScan(
         )
         m.invoke(null, provider, targetCount, maxLatencyMs, workers, useFragment, fetchRepos)
         null
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
         (e.cause ?: e).message ?: "Native scanner call failed (rebuild luna-core.aar)"
     }
 }
@@ -691,7 +683,7 @@ private fun readNativeScanStatus(): ScanUiStatus {
             error = obj.optString("error", ""),
             results = list
         )
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         ScanUiStatus()
     }
 }

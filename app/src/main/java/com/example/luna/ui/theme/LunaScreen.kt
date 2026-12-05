@@ -1,4 +1,5 @@
 package com.luna.vpn.ui
+import androidx.compose.runtime.mutableIntStateOf
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.*
@@ -141,8 +142,6 @@ fun LunaScreen(
                             VpnCoreType.WIREGUARD -> { viewModel.selectCore(VpnCoreType.WIREGUARD); currentRoute = LunaRoute.WireGuard }
                             VpnCoreType.FIREFOX -> { viewModel.selectCore(VpnCoreType.FIREFOX); currentRoute = LunaRoute.Firefox }
                             null -> if (item.id == "scanner") currentRoute = LunaRoute.CleanIpScanner else currentRoute = LunaRoute.Upcoming(item)
-
-                            null -> currentRoute = LunaRoute.Upcoming(item)
                         }
                     },
                     onQuickDisconnect = onRequestConnect
@@ -469,6 +468,19 @@ private fun LanternVpnPage(
         }
 
         item {
+            val ctx = LocalContext.current
+            var lanternMtu by remember { mutableIntStateOf(MtuPrefs.getLanternMtu(ctx)) }
+            MtuSettingCard(
+                coreLabel = "Lantern",
+                currentMtu = lanternMtu,
+                isConnected = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING,
+                onMtuChanged = { newMtu ->
+                    lanternMtu = newMtu
+                    MtuPrefs.setLanternMtu(ctx, newMtu)
+                }
+            )
+        }
+        item {
             Button(
                 onClick = onTestFastest,
                 enabled = !isBenchmarking && hasRadiance,
@@ -622,6 +634,20 @@ private fun WireGuardVpnPage(
                     Text(coreError, fontSize = 12.sp, color = LunaRed)
                 }
             }
+        }
+
+        item {
+            val ctx = LocalContext.current
+            var wgMtu by remember { mutableIntStateOf(MtuPrefs.getWireGuardMtu(ctx)) }
+            MtuSettingCard(
+                coreLabel = "WireGuard",
+                currentMtu = wgMtu,
+                isConnected = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING,
+                onMtuChanged = { newMtu ->
+                    wgMtu = newMtu
+                    MtuPrefs.setWireGuardMtu(ctx, newMtu)
+                }
+            )
         }
 
         item {

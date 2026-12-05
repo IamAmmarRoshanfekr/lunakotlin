@@ -33,6 +33,9 @@ import com.luna.vpn.core.FirefoxServerItem
 import com.luna.vpn.core.FirefoxSessionInfo
 import com.luna.vpn.core.TrafficStats
 import com.luna.vpn.core.VpnState
+import androidx.compose.ui.platform.LocalContext
+import com.luna.vpn.core.FirefoxVpnService
+import com.luna.vpn.data.MtuPrefs
 import com.luna.vpn.ui.theme.*
 import java.util.Locale
 
@@ -114,7 +117,7 @@ fun FirefoxVpnPage(
                     IconButton(onClick = onRefreshServers) {
                         Icon(Icons.Default.Refresh, "Refresh servers", tint = Color.White)
                     }
-                    IconButton(onClick = { onShowAddAccount(!showAddAccount) }) {
+                    IconButton(onClick = { FirefoxVpnService.clearPending2FA(); onShowAddAccount(!showAddAccount) }) {
                         Icon(Icons.Default.PersonAdd, "Add account", tint = foxOrange)
                     }
                 }
@@ -209,6 +212,13 @@ fun FirefoxVpnPage(
                         ) {
                             Text(if (authBusy) "Verifying…" else "Verify & Activate 50GB Tier", fontWeight = FontWeight.Bold)
                         }
+                TextButton(
+                    onClick = { FirefoxVpnService.clearPending2FA() },
+                    enabled = !authBusy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Back to Email & Password")
+                }
                     } else {
                         OutlinedTextField(
                             value = email,
@@ -349,7 +359,7 @@ fun FirefoxVpnPage(
                             TextButton(onClick = onRefreshQuota) {
                                 Text("Sync Quota", color = foxOrange, fontSize = 12.sp)
                             }
-                            TextButton(onClick = { onShowAddAccount(true) }) {
+                            TextButton(onClick = { FirefoxVpnService.clearPending2FA(); onShowAddAccount(true) }) {
                                 Text("+ Add", color = LunaCyan, fontSize = 12.sp)
                             }
                         }
@@ -402,6 +412,21 @@ fun FirefoxVpnPage(
                     serverHost = selectedHost.ifBlank { "p.m1.fastly-masque.net" },
                     serverPort = activeSrv?.port ?: 2499,
                     fragment = fragmentEnabled
+                )
+            }
+
+            // Firefox Adjustable MTU Card
+            item {
+                val ctx = LocalContext.current
+                var firefoxMtu by remember { mutableIntStateOf(MtuPrefs.getFirefoxMtu(ctx)) }
+                MtuSettingCard(
+                    coreLabel = "Firefox VPN",
+                    currentMtu = firefoxMtu,
+                    isConnected = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING,
+                    onMtuChanged = { newMtu ->
+                        firefoxMtu = newMtu
+                        MtuPrefs.setFirefoxMtu(ctx, newMtu)
+                    }
                 )
             }
 

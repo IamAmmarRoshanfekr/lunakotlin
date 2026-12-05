@@ -15,6 +15,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.luna.vpn.data.FirefoxPrefs
+import com.luna.vpn.data.MtuPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,7 +29,7 @@ import org.json.JSONObject
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicBoolean
-import com.luna.vpn.data.MtuPrefs
+
 data class FirefoxSessionInfo(
     val loggedIn: Boolean = false,
     val needs2FA: Boolean = false,
@@ -69,6 +70,7 @@ class FirefoxVpnService : VpnService() {
         const val EXTRA_SERVER_PORT = "server_port"
         const val EXTRA_PROTOCOL = "protocol"
         const val EXTRA_FRAGMENT = "fragment"
+        const val EXTRA_RELAY_URL = "relay_url"
         const val EXTRA_SMART_BYPASS = "smart_bypass"
         const val EXTRA_CLEAN_IP = "clean_ip"
 
@@ -81,6 +83,31 @@ class FirefoxVpnService : VpnService() {
 
         @Volatile
         private var pendingLoginEmail = ""
+
+        @Volatile
+        private var pending2FAStartedAtMs = 0L
+
+        fun clearPending2FA() {
+            pendingNeeds2FA = false
+            pendingLoginEmail = ""
+            pending2FAStartedAtMs = 0L
+        }
+
+        fun isPending2FAValid(): Boolean {
+            if (!pendingNeeds2FA || pendingLoginEmail.isBlank()) return false
+            val ageMs = System.currentTimeMillis() - pending2FAStartedAtMs
+            if (ageMs > 10 * 60 * 1000L) {
+                clearPending2FA()
+                return false
+            }
+            return true
+        }
+
+        private fun markPending2FA(email: String) {
+            pendingLoginEmail = email.trim()
+            pending2FAStartedAtMs = System.currentTimeMillis()
+            pendingNeeds2FA = true
+        }
 
         private fun bridgeClass(): Class<*>? = try {
             Class.forName("firefoxbridge.Firefoxbridge")
@@ -125,7 +152,10 @@ class FirefoxVpnService : VpnService() {
         }
 
         fun getSessionInfo(dataDir: String): FirefoxSessionInfo {
-            if (!isNativeBridgePresent()) return FirefoxSessionInfo(needs2FA = pendingNeeds2FA, email = pendingLoginEmail)
+            val active2FA = isPending2FAValid()
+            if (!isNativeBridgePresent()) {
+                return FirefoxSessionInfo(needs2FA = active2FA, email = if (active2FA) pendingLoginEmail else "")
+            }
             val parsed = try {
                 val raw = invokeBridge(
                     listOf("getSessionInfoJSON", "sessionInfoJSON", "getAccountInfoJSON", "getSessionJSON", "getStatusJSON"),
@@ -142,11 +172,9 @@ class FirefoxVpnService : VpnService() {
                     "loggedIn",
                     parsed.optBoolean("logged_in", parsed.optBoolean("signedIn", parsed.optBoolean("authenticated", false)))
                 )
-                val needs2FA = pendingNeeds2FA || parsed.optBoolean(
-                    "needs2FA",
-                    parsed.optBoolean("needs_2fa", parsed.optBoolean("pending2FA", parsed.optBoolean("needsVerification", false)))
-                )
-                val email = parsed.optString("email", "").ifBlank { pendingLoginEmail }
+                // Only show 6-digit 2FA screen when triggered during THIS login attempt (never stale disk state)
+                val needs2FA = active2FA
+                val email = parsed.optString("email", "").ifBlank { if (active2FA) pendingLoginEmail else "" }
                 val quotaLimit = parsed.optLong("quotaLimit", parsed.optLong("quota_limit", parsed.optLong("quotaMax", 0L)))
                 val quotaRemaining = parsed.optLong("quotaRemaining", parsed.optLong("quota_remaining", parsed.optLong("quotaLeft", 0L)))
                 val quotaUnlimited = parsed.optBoolean("quotaUnlimited", parsed.optBoolean("quota_unlimited", false))
@@ -162,12 +190,11 @@ class FirefoxVpnService : VpnService() {
                 }
             }
 
-            // Fallback: check multi-account store
             val active = getAccounts(dataDir).firstOrNull { it.isActive } ?: getAccounts(dataDir).firstOrNull()
             if (active != null && active.email.isNotBlank()) {
                 return FirefoxSessionInfo(
                     loggedIn = true,
-                    needs2FA = pendingNeeds2FA,
+                    needs2FA = active2FA,
                     email = active.email,
                     quotaLimit = active.quotaLimit,
                     quotaRemaining = active.quotaRemaining,
@@ -177,8 +204,8 @@ class FirefoxVpnService : VpnService() {
 
             return FirefoxSessionInfo(
                 loggedIn = false,
-                needs2FA = pendingNeeds2FA,
-                email = pendingLoginEmail
+                needs2FA = active2FA,
+                email = if (active2FA) pendingLoginEmail else ""
             )
         }
 
@@ -211,11 +238,13 @@ class FirefoxVpnService : VpnService() {
         }
 
         fun switchAccount(dataDir: String, email: String): Result<Unit> = runCatching {
+            clearPending2FA()
             invokeBridge(listOf("switchAccount"), dataDir, email)
             Unit
         }
 
         fun removeAccount(dataDir: String, email: String) {
+            clearPending2FA()
             runCatching { invokeBridge(listOf("removeAccount", "deleteAccount"), dataDir, email) }
         }
 
@@ -229,10 +258,15 @@ class FirefoxVpnService : VpnService() {
         }
 
         fun login(dataDir: String, email: String, password: String, relayUrl: String): Result<String> = runCatching {
-            pendingLoginEmail = email.trim()
-            val status = (invokeBridge(listOf("login", "beginLogin", "startLogin"), dataDir, email, password, relayUrl) as? String)
+            clearPending2FA()
+            val trimmedEmail = email.trim()
+            val status = (invokeBridge(listOf("login", "beginLogin", "startLogin"), dataDir, trimmedEmail, password, relayUrl) as? String)
                 ?: "OK"
-            pendingNeeds2FA = status == "NEEDS_EMAIL_2FA" || status == "NEEDS_TOTP_2FA"
+            if (status == "NEEDS_EMAIL_2FA" || status == "NEEDS_TOTP_2FA") {
+                markPending2FA(trimmedEmail)
+            } else if (status == "OK") {
+                clearPending2FA()
+            }
             status
         }
 
@@ -242,7 +276,11 @@ class FirefoxVpnService : VpnService() {
 
         fun submitCaptcha(answer: String): Result<String> = runCatching {
             val status = (invokeBridge(listOf("submitCaptcha", "solveCaptcha"), answer) as? String) ?: "OK"
-            pendingNeeds2FA = status == "NEEDS_EMAIL_2FA" || status == "NEEDS_TOTP_2FA"
+            if (status == "NEEDS_EMAIL_2FA" || status == "NEEDS_TOTP_2FA") {
+                markPending2FA(pendingLoginEmail.ifBlank { "account" })
+            } else if (status == "OK") {
+                clearPending2FA()
+            }
             status
         }
 
@@ -258,14 +296,13 @@ class FirefoxVpnService : VpnService() {
             }
             val status = (res as? String) ?: "OK"
             if (status == "OK") {
-                pendingNeeds2FA = false
+                clearPending2FA()
             }
             status
         }
 
         fun logout(dataDir: String) {
-            pendingNeeds2FA = false
-            pendingLoginEmail = ""
+            clearPending2FA()
             runCatching { invokeBridge(listOf("logout", "clearSession"), dataDir) }
         }
 
@@ -286,16 +323,48 @@ class FirefoxVpnService : VpnService() {
 
         fun pingServers(dataDir: String, relayUrl: String, fragment: Boolean): List<FirefoxServerItem> {
             if (!isNativeBridgePresent()) return emptyList()
+            val baseServers = fetchServers(dataDir, relayUrl)
+
+            // 1. Prefer concurrent DoH + uTLS fast pinger from server_ping.go (bypasses Iran DNS poisoning)
+            if (baseServers.isNotEmpty()) {
+                val fastPings = runCatching {
+                    val hostArr = JSONArray()
+                    baseServers.forEach { hostArr.put(it.hostname) }
+                    val raw = invokeBridge(
+                        listOf("pingFirefoxServersFast"),
+                        hostArr.toString(),
+                        "",
+                        fragment
+                    ) as? String
+                    if (raw.isNullOrBlank()) null else JSONArray(raw)
+                }.getOrNull()
+
+                if (fastPings != null && fastPings.length() > 0) {
+                    val map = HashMap<String, Int>(fastPings.length())
+                    for (i in 0 until fastPings.length()) {
+                        val o = fastPings.optJSONObject(i) ?: continue
+                        val host = o.optString("host", "")
+                        val ok = o.optBoolean("ok", false)
+                        val ms = if (ok) o.optInt("pingMs", -1) else -1
+                        if (host.isNotBlank()) map[host] = ms
+                    }
+                    return baseServers
+                        .map { srv -> srv.copy(pingMs = map[srv.hostname] ?: -1) }
+                        .sortedWith(compareBy<FirefoxServerItem> { it.pingMs <= 0 }.thenBy { it.pingMs })
+                }
+            }
+
+            // 2. Fallback to legacy native pingServersJSON
             return try {
                 val raw = try {
                     invokeBridge(listOf("pingServersJSON", "pingServers"), dataDir, relayUrl, fragment)
                 } catch (_: Throwable) {
                     invokeBridge(listOf("pingServersJSON", "pingServers"), dataDir, fragment)
-                } as? String ?: return emptyList()
+                } as? String ?: return baseServers
                 parseServers(raw)
             } catch (e: Throwable) {
                 Log.w(TAG, "pingServers failed: ${e.message}")
-                emptyList()
+                baseServers
             }
         }
 
@@ -322,12 +391,11 @@ class FirefoxVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val isStopping = AtomicBoolean(false)
+
     private var connectJob: Job? = null
     private var tunInterface: ParcelFileDescriptor? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
-
-    @Volatile
     private var lastNetworkHandle: Long = -1L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -342,6 +410,7 @@ class FirefoxVpnService : VpnService() {
         val port = intent.getIntExtra(EXTRA_SERVER_PORT, 2499)
         val protocol = intent.getStringExtra(EXTRA_PROTOCOL) ?: "h2"
         val fragment = intent.getBooleanExtra(EXTRA_FRAGMENT, true)
+        val relayUrl = intent.getStringExtra(EXTRA_RELAY_URL) ?: ""
         val smartBypass = if (intent.hasExtra(EXTRA_SMART_BYPASS)) {
             intent.getBooleanExtra(EXTRA_SMART_BYPASS, true)
         } else {
@@ -350,7 +419,7 @@ class FirefoxVpnService : VpnService() {
         val cleanIp = intent.getStringExtra(EXTRA_CLEAN_IP) ?: prefs.getCleanIp()
 
         startForeground(NOTIF_ID, buildNotification("Connecting Firefox VPN..."))
-        startVpn(host, port, protocol, fragment, smartBypass, cleanIp)
+        startVpn(host, port, protocol, fragment, relayUrl, smartBypass, cleanIp)
         return START_STICKY
     }
 
@@ -359,18 +428,41 @@ class FirefoxVpnService : VpnService() {
         serverPort: Int,
         protocol: String,
         fragment: Boolean,
+        relayUrl: String,
         smartBypass: Boolean,
         cleanIp: String
     ) {
         connectJob?.cancel()
         serviceError.value = null
         serviceState.value = VpnState.CONNECTING
-        statusMessage.value = "Warming 4x Fastly tunnel pool..."
-
+        val mtu = MtuPrefs.getFirefoxMtu(this)
+        statusMessage.value = "Refreshing Firefox proxy pass (MTU $mtu)..."
         registerNetworkHandoffMonitor()
 
         connectJob = serviceScope.launch {
             try {
+                // 1. Pre-connect Guardian pass refresh & strict 3-part JWT check (fixes HTTP 401)
+                runCatching {
+                    refreshQuota(filesDir.absolutePath, relayUrl)
+                }
+                runCatching {
+                    invokeBridge(
+                        listOf("ensureFreshFirefoxPass"),
+                        filesDir.absolutePath,
+                        relayUrl,
+                        fragment
+                    )
+                }.onFailure { err ->
+                    Log.w(TAG, "ensureFreshFirefoxPass warning: ${err.message}")
+                }
+
+                // 2. Push user's chosen MTU to Go sing-tun engine
+                runCatching {
+                    invokeBridge(listOf("setFastSessionMtu"), mtu.toLong())
+                }
+
+                statusMessage.value = "Warming 4x Fastly tunnel pool..."
+
                 val hostInterface = Class.forName("firefoxbridge.AndroidHost")
                 val hostProxy = Proxy.newProxyInstance(
                     hostInterface.classLoader,
@@ -381,7 +473,7 @@ class FirefoxVpnService : VpnService() {
                             val fd = (args?.firstOrNull() as? Number)?.toInt() ?: -1
                             this@FirefoxVpnService.protect(fd)
                         }
-                        "openTun" -> openTunInterface().toLong()
+                        "openTun" -> openTunInterface(mtu).toLong()
                         "onStatus" -> {
                             val msg = args?.firstOrNull()?.toString().orEmpty()
                             statusMessage.value = msg
@@ -403,8 +495,9 @@ class FirefoxVpnService : VpnService() {
                     cleanIp,
                     hostProxy
                 )
+
                 serviceState.value = VpnState.CONNECTED
-                updateNotification("Connected • 4x Fastly Pool")
+                updateNotification("Connected • 4x Fastly Pool (MTU $mtu)")
             } catch (e: Throwable) {
                 Log.e(TAG, "Firefox VPN start failed", e)
                 val cause = e.cause ?: e
@@ -415,27 +508,8 @@ class FirefoxVpnService : VpnService() {
         }
     }
 
-    private fun openTunInterface(): Int {
+    private fun openTunInterface(mtu: Int): Int {
         runCatching { tunInterface?.close() }
-        val mtu = MtuPrefs.getFirefoxMtu(this)
-        val bridgeClass = Class.forName("firefoxbridge.Firefoxbridge")
-
-        runCatching {
-            bridgeClass.getMethod("refreshQuota", String::class.java, String::class.java)
-                .invoke(null, filesDir.absolutePath, relayUrl)
-        }
-        runCatching {
-            bridgeClass.getMethod(
-                "ensureFreshFirefoxPass",
-                String::class.java,
-                String::class.java,
-                Boolean::class.javaPrimitiveType
-            ).invoke(null, filesDir.absolutePath, relayUrl, useFragment)
-        }
-        runCatching {
-            bridgeClass.getMethod("setFastSessionMtu", Long::class.javaPrimitiveType)
-                .invoke(null, mtu.toLong())
-        }
         val builder = Builder()
             .setSession("Luna Firefox VPN")
             .setMtu(mtu)
@@ -443,9 +517,7 @@ class FirefoxVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
             .addDnsServer("1.1.1.1")
             .addDnsServer("8.8.8.8")
-
         runCatching { builder.addDisallowedApplication(packageName) }
-
         val pfd = builder.establish() ?: return -1
         tunInterface = pfd
         return pfd.fd
@@ -455,12 +527,10 @@ class FirefoxVpnService : VpnService() {
         unregisterNetworkHandoffMonitor()
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         connectivityManager = cm
-
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
-
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 runCatching { setUnderlyingNetworks(arrayOf(network)) }
@@ -477,7 +547,6 @@ class FirefoxVpnService : VpnService() {
                 runCatching { setUnderlyingNetworks(null) }
             }
         }
-
         networkCallback = cb
         runCatching { cm.registerNetworkCallback(request, cb) }
     }
