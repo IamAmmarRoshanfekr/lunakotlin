@@ -14,7 +14,17 @@ import com.luna.vpn.data.ProfileRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.luna.vpn.auth.AuthApiResult
+import com.luna.vpn.auth.AuthUiState
+import com.luna.vpn.auth.BetaUser
+import com.luna.vpn.auth.ConnectCheckResult
+import com.luna.vpn.auth.LunaAuthApi
+import com.luna.vpn.auth.LunaAuthStore
 import java.util.UUID
 import com.luna.vpn.core.FirefoxServerItem
 import com.luna.vpn.core.FirefoxSessionInfo
@@ -35,6 +45,280 @@ data class LanternLocationItem(
 class LunaViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ProfileRepository(application)
     val vpnManager = VpnManager(application)
+
+    private val authStore = LunaAuthStore(application)
+    private val authApi = LunaAuthApi(application)
+
+    private val _authState = MutableStateFlow<AuthUiState>(AuthUiState.Checking)
+    val authState: StateFlow<AuthUiState> = _authState
+
+    private val _authBusy = MutableStateFlow(false)
+    val authBusy: StateFlow<Boolean> = _authBusy
+
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError
+
+    private var pendingPollJob: Job? = null
+
+    init {
+        vpnManager.preConnectGuard = { verifyApprovedBeforeConnect() }
+        verifySessionOnLaunch()
+    }
+
+    fun clearAuthError() {
+        _authError.value = null
+    }
+
+    private fun startPendingAutoSync() {
+        if (pendingPollJob?.isActive == true) return
+        pendingPollJob = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive && _authState.value is AuthUiState.Pending) {
+                delay(15_000L)
+                if (_authState.value is AuthUiState.Pending) {
+                    refreshBetaStatusInternal(silent = true)
+                }
+            }
+        }
+    }
+
+    private fun stopPendingAutoSync() {
+        pendingPollJob?.cancel()
+        pendingPollJob = null
+    }
+
+    private suspend fun applyBetaUser(user: BetaUser) {
+        when (user.status.lowercase()) {
+            "approved" -> {
+                stopPendingAutoSync()
+                _authError.value = null
+                _authState.value = AuthUiState.Approved(user)
+            }
+            "pending" -> {
+                if (vpnManager.vpnState.value == VpnState.CONNECTED || vpnManager.vpnState.value == VpnState.CONNECTING) {
+                    vpnManager.disconnect()
+                }
+                _authState.value = AuthUiState.Pending(user, System.currentTimeMillis())
+                startPendingAutoSync()
+            }
+            else -> {
+                stopPendingAutoSync()
+                if (vpnManager.vpnState.value == VpnState.CONNECTED || vpnManager.vpnState.value == VpnState.CONNECTING) {
+                    vpnManager.disconnect()
+                }
+                val reason = if (user.status.equals("suspended", ignoreCase = true)) {
+                    "Your beta account has been suspended by an administrator."
+                } else {
+                    "Your closed-beta access request was not approved."
+                }
+                _authState.value = AuthUiState.Rejected(user, reason)
+            }
+        }
+    }
+
+    fun verifySessionOnLaunch() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val token = authStore.getToken()
+            if (token.isNullOrBlank()) {
+                stopPendingAutoSync()
+                _authState.value = AuthUiState.SignedOut
+                return@launch
+            }
+            _authState.value = AuthUiState.Checking
+            refreshBetaStatusInternal(silent = false)
+        }
+    }
+
+    fun refreshBetaStatus(silent: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshBetaStatusInternal(silent)
+        }
+    }
+
+    private suspend fun refreshBetaStatusInternal(silent: Boolean) {
+        val token = authStore.getToken()
+        if (token.isNullOrBlank()) {
+            stopPendingAutoSync()
+            _authState.value = AuthUiState.SignedOut
+            return
+        }
+        if (!silent) _authBusy.value = true
+        try {
+            when (val res = authApi.getMe(token)) {
+                is AuthApiResult.Success -> {
+                    _authError.value = null
+                    applyBetaUser(res.user)
+                }
+                is AuthApiResult.Unauthorized -> {
+                    stopPendingAutoSync()
+                    if (vpnManager.vpnState.value == VpnState.CONNECTED || vpnManager.vpnState.value == VpnState.CONNECTING) {
+                        vpnManager.disconnect()
+                    }
+                    authStore.clearSession()
+                    _authError.value = res.message
+                    _authState.value = AuthUiState.SignedOut
+                }
+                is AuthApiResult.Failure -> {
+                    if (!silent) _authError.value = res.message
+                    if (_authState.value is AuthUiState.Checking) {
+                        // Do NOT bypass into Hub on startup error; hold safely on Pending/Sign-In
+                        val cachedEmail = authStore.getCachedEmail()
+                        if (!cachedEmail.isNullOrBlank()) {
+                            _authState.value = AuthUiState.Pending(
+                                BetaUser(id = "", email = cachedEmail, status = "pending", maxDevices = 2, activeDevices = 1)
+                            )
+                            startPendingAutoSync()
+                        } else {
+                            _authState.value = AuthUiState.SignedOut
+                        }
+                    }
+                }
+                is AuthApiResult.DeviceLimit -> Unit
+            }
+        } finally {
+            if (!silent) _authBusy.value = false
+        }
+    }
+
+    fun betaLogin(email: String, password: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (_authBusy.value) return@launch
+            _authBusy.value = true
+            _authError.value = null
+            try {
+                val res = authApi.login(
+                    email = email,
+                    password = password,
+                    deviceId = authStore.getOrCreateDeviceId(),
+                    deviceName = authStore.getDeviceDisplayName()
+                )
+                handleAuthResult(res)
+            } finally {
+                _authBusy.value = false
+            }
+        }
+    }
+
+    fun betaRegister(email: String, password: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (_authBusy.value) return@launch
+            _authBusy.value = true
+            _authError.value = null
+            try {
+                val res = authApi.register(
+                    email = email,
+                    password = password,
+                    deviceId = authStore.getOrCreateDeviceId(),
+                    deviceName = authStore.getDeviceDisplayName()
+                )
+                handleAuthResult(res)
+            } finally {
+                _authBusy.value = false
+            }
+        }
+    }
+
+    fun replaceBetaDevice(replaceToken: String, revokeDeviceId: String, password: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (_authBusy.value) return@launch
+            _authBusy.value = true
+            _authError.value = null
+            try {
+                val res = authApi.replaceDevice(replaceToken, revokeDeviceId, password)
+                handleAuthResult(res)
+            } finally {
+                _authBusy.value = false
+            }
+        }
+    }
+
+    private suspend fun handleAuthResult(res: AuthApiResult) {
+        when (res) {
+            is AuthApiResult.Success -> {
+                if (!res.token.isNullOrBlank()) {
+                    authStore.saveSession(res.token, res.user.email)
+                }
+                applyBetaUser(res.user)
+            }
+            is AuthApiResult.DeviceLimit -> {
+                _authState.value = AuthUiState.DeviceLimit(
+                    email = res.email,
+                    maxDevices = res.maxDevices,
+                    replaceToken = res.replaceToken,
+                    devices = res.devices,
+                    message = res.message
+                )
+            }
+            is AuthApiResult.Unauthorized -> {
+                _authError.value = res.message
+            }
+            is AuthApiResult.Failure -> {
+                _authError.value = res.message
+            }
+        }
+    }
+
+    fun betaSignOut() {
+        viewModelScope.launch(Dispatchers.IO) {
+            stopPendingAutoSync()
+            if (vpnManager.vpnState.value == VpnState.CONNECTED || vpnManager.vpnState.value == VpnState.CONNECTING) {
+                vpnManager.disconnect()
+            }
+            val token = authStore.getToken()
+            if (!token.isNullOrBlank()) {
+                authApi.logout(token)
+            }
+            authStore.clearSession()
+            _authError.value = null
+            _authState.value = AuthUiState.SignedOut
+        }
+    }
+
+    private suspend fun verifyApprovedBeforeConnect(): Boolean {
+        val token = authStore.getToken()
+        if (token.isNullOrBlank()) {
+            _authState.value = AuthUiState.SignedOut
+            _uiMessage.value = "Sign in to connect."
+            return false
+        }
+        return withContext(Dispatchers.IO) {
+            when (val check = authApi.connectCheck(token)) {
+                is ConnectCheckResult.Allowed -> {
+                    val current = (_authState.value as? AuthUiState.Approved)?.user
+                    if (current != null) {
+                        _authState.value = AuthUiState.Approved(
+                            current.copy(activeDevices = check.activeDevices, maxDevices = check.maxDevices)
+                        )
+                    }
+                    true
+                }
+                is ConnectCheckResult.Denied -> {
+                    val cachedEmail = authStore.getCachedEmail() ?: ""
+                    val updated = BetaUser(
+                        id = "",
+                        email = cachedEmail,
+                        status = check.status,
+                        maxDevices = 2,
+                        activeDevices = 1
+                    )
+                    applyBetaUser(updated)
+                    _uiMessage.value = check.message
+                    false
+                }
+                is ConnectCheckResult.Unauthorized -> {
+                    stopPendingAutoSync()
+                    authStore.clearSession()
+                    _authError.value = check.message
+                    _authState.value = AuthUiState.SignedOut
+                    _uiMessage.value = check.message
+                    false
+                }
+                is ConnectCheckResult.NetworkError -> {
+                    _uiMessage.value = check.message
+                    false
+                }
+            }
+        }
+    }
 
     private val _profiles = MutableStateFlow<List<VpnProfile>>(emptyList())
     val profiles: StateFlow<List<VpnProfile>> = _profiles

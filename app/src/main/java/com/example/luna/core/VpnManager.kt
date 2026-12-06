@@ -66,7 +66,14 @@ class VpnManager(context: Context) {
         _errorMessage.value = target.lastError.value
     }
 
+    @Volatile
+    var preConnectGuard: (suspend () -> Boolean)? = null
+
     suspend fun connect(profile: VpnProfile) {
+        val guard = preConnectGuard
+        if (guard != null && !guard()) {
+            return
+        }
         if (profile.coreType != _selectedCoreType.value) {
             selectCore(profile.coreType)
         }

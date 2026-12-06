@@ -38,6 +38,8 @@ import com.luna.vpn.core.VpnState
 import com.luna.vpn.ui.theme.*
 import androidx.compose.ui.platform.LocalContext
 import com.luna.vpn.data.MtuPrefs
+import com.luna.vpn.auth.AuthUiState
+import com.luna.vpn.auth.BetaUser
 
 private data class CoreTileItem(
     val id: String,
@@ -103,11 +105,21 @@ fun LunaScreen(
     val isPingingFirefox by viewModel.isPingingFirefox.collectAsStateWithLifecycle()
     val showAddFirefoxAccount by viewModel.showAddFirefoxAccount.collectAsStateWithLifecycle()
 
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val authBusy by viewModel.authBusy.collectAsStateWithLifecycle()
+    val authError by viewModel.authError.collectAsStateWithLifecycle()
+
     var currentRoute by remember { mutableStateOf<LunaRoute>(LunaRoute.Hub) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showAccountDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    BackHandler(enabled = currentRoute != LunaRoute.Hub) { currentRoute = LunaRoute.Hub }
+    LaunchedEffect(authState) {
+        if (authState !is AuthUiState.Approved) {
+            currentRoute = LunaRoute.Hub
+            showAccountDialog = false
+        }
+    }
 
     LaunchedEffect(uiMessage) {
         uiMessage?.let {
@@ -115,6 +127,38 @@ fun LunaScreen(
             viewModel.clearUiMessage()
         }
     }
+
+    // Strict root closed-beta gate: blocks Hub and EVERY core page unless Approved
+    if (authState !is AuthUiState.Approved) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        ) { padding ->
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(LunaBgTop, LunaBgBottom, Color(0xFF090B14))))
+                    .padding(padding)
+            ) {
+                BetaAuthGateHost(
+                    authState = authState,
+                    isBusy = authBusy,
+                    errorMessage = authError,
+                    onLogin = { e, p -> viewModel.betaLogin(e, p) },
+                    onRegister = { e, p -> viewModel.betaRegister(e, p) },
+                    onRefreshStatus = { viewModel.refreshBetaStatus(silent = false) },
+                    onReplaceDevice = { tok, oldId, pass -> viewModel.replaceBetaDevice(tok, oldId, pass) },
+                    onSignOut = { viewModel.betaSignOut() },
+                    onClearError = { viewModel.clearAuthError() }
+                )
+            }
+        }
+        return
+    }
+
+    val approvedUser = (authState as AuthUiState.Approved).user
+
+    BackHandler(enabled = currentRoute != LunaRoute.Hub) { currentRoute = LunaRoute.Hub }
 
     val bg = when (currentRoute) {
         LunaRoute.Lantern -> Brush.verticalGradient(listOf(Color(0xFF061A1E), Color(0xFF0A1420), Color(0xFF070A12)))
@@ -144,7 +188,9 @@ fun LunaScreen(
                             null -> if (item.id == "scanner") currentRoute = LunaRoute.CleanIpScanner else currentRoute = LunaRoute.Upcoming(item)
                         }
                     },
-                    onQuickDisconnect = onRequestConnect
+                    onQuickDisconnect = onRequestConnect,
+                    approvedUser = approvedUser,
+                    onOpenAccount = { showAccountDialog = true }
                 )
 
                 LunaRoute.Lantern -> LanternVpnPage(
@@ -226,6 +272,14 @@ fun LunaScreen(
         }
     }
 
+    if (showAccountDialog) {
+        BetaAccountDialog(
+            user = approvedUser,
+            onDismiss = { showAccountDialog = false },
+            onSignOut = { viewModel.betaSignOut() }
+        )
+    }
+
     if (showAddDialog) {
         AddConfigDialog(
             coreType = VpnCoreType.WIREGUARD,
@@ -244,7 +298,9 @@ private fun LunaHubPage(
     stats: TrafficStats,
     isCoreAvailable: (VpnCoreType) -> Boolean,
     onOpenCore: (CoreTileItem) -> Unit,
-    onQuickDisconnect: () -> Unit
+    onQuickDisconnect: () -> Unit,
+    approvedUser: BetaUser? = null,
+    onOpenAccount: () -> Unit = {}
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -268,7 +324,28 @@ private fun LunaHubPage(
                 Spacer(Modifier.width(8.dp))
                 Text("LUNA VPN", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = Color.White)
             }
-            Text("Multi-Core Hub", fontSize = 12.sp, color = LunaTextMuted)
+            if (approvedUser != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(LunaGlass)
+                        .border(1.dp, LunaGreen.copy(alpha = 0.45f), RoundedCornerShape(50))
+                        .clickable { onOpenAccount() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Default.VerifiedUser, null, tint = LunaGreen, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "${approvedUser.activeDevices}/${approvedUser.maxDevices}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            } else {
+                Text("Multi-Core Hub", fontSize = 12.sp, color = LunaTextMuted)
+            }
         }
 
         Spacer(Modifier.height(16.dp))
