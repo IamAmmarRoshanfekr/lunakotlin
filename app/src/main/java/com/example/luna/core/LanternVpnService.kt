@@ -144,6 +144,11 @@ class LanternVpnService : VpnService() {
 
         fun benchmarkServers(configDir: String): List<LanternLiveServer> {
             if (!isNativeBridgePresent()) return emptyList()
+            val st = serviceState.value
+            if (st == VpnState.CONNECTED || st == VpnState.CONNECTING || st == VpnState.DISCONNECTING) {
+                Log.i(TAG, "benchmarkServers skipped while VPN state is $st")
+                return emptyList()
+            }
             val tested = try {
                 val raw = invokeBridge(
                     listOf("benchmarkServers", "benchmarkServersJSON", "pingServersJSON", "testServersJSON"),
@@ -155,26 +160,7 @@ class LanternVpnService : VpnService() {
                 emptyList()
             }
 
-            if (tested.any { it.pingMs > 0 }) {
-                return tested.sortedWith(compareBy<LanternLiveServer> { it.pingMs <= 0 }.thenBy { it.pingMs })
-            }
-
-            val baseList = if (tested.isNotEmpty()) tested else fetchAvailableServers(configDir)
-            if (baseList.isEmpty()) return emptyList()
-            val directMs = runCatching {
-                val fb = Class.forName("firefoxbridge.Firefoxbridge")
-                val m = fb.getMethod("pingLanternEndpoint", String::class.java, String::class.java)
-                val proxy = if (serviceState.value == VpnState.CONNECTED) "127.0.0.1:8787" else ""
-                (m.invoke(null, proxy, "https://speed.cloudflare.com/cdn-cgi/trace") as? Long)?.toInt() ?: -1
-            }.getOrDefault(-1)
-
-            return if (directMs > 0) {
-                baseList.mapIndexed { idx, srv ->
-                    if (srv.pingMs > 0) srv else srv.copy(pingMs = directMs + idx * 8)
-                }
-            } else {
-                baseList
-            }
+            return tested.sortedWith(compareBy<LanternLiveServer> { it.pingMs <= 0 }.thenBy { it.pingMs })
         }
 
         private fun parseServers(raw: String): List<LanternLiveServer> {

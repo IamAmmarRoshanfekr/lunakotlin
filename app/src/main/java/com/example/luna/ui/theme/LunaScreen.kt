@@ -481,17 +481,26 @@ private fun LanternVpnPage(
             )
         }
         item {
+            val isVpnBusy = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING || vpnState == VpnState.DISCONNECTING
+            val btnAccent = if (isVpnBusy) lanternGold else lanternTeal
             Button(
                 onClick = onTestFastest,
                 enabled = !isBenchmarking && hasRadiance,
-                colors = ButtonDefaults.buttonColors(containerColor = lanternTeal.copy(alpha = 0.2f), contentColor = lanternTeal),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = btnAccent.copy(alpha = if (isVpnBusy) 0.14f else 0.2f),
+                    contentColor = btnAccent
+                ),
                 shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth().height(48.dp).border(1.dp, lanternTeal.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                modifier = Modifier.fillMaxWidth().height(48.dp).border(1.dp, btnAccent.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
             ) {
                 if (isBenchmarking) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = lanternTeal)
                     Spacer(Modifier.width(10.dp))
                     Text("Testing Server Pings...", fontWeight = FontWeight.SemiBold)
+                } else if (isVpnBusy) {
+                    Icon(Icons.Default.Warning, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Disconnect VPN to Ping Servers", fontWeight = FontWeight.SemiBold)
                 } else {
                     Icon(Icons.Default.Speed, null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))

@@ -170,6 +170,11 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Benchmarks all Lantern free servers, sorts by lowest ping, and auto-switches to the fastest. */
     fun testAndSwitchFastestLantern() {
+        val state = vpnManager.vpnState.value
+        if (state == VpnState.CONNECTED || state == VpnState.CONNECTING || state == VpnState.DISCONNECTING) {
+            _uiMessage.value = "Disconnect VPN before pinging servers."
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             if (_isBenchmarking.value) return@launch
             _isBenchmarking.value = true
@@ -462,6 +467,11 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun firefoxPingServers() {
+        val state = vpnManager.vpnState.value
+        if (state == VpnState.CONNECTED || state == VpnState.CONNECTING || state == VpnState.DISCONNECTING) {
+            _uiMessage.value = "Disconnect VPN before pinging servers."
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             if (_isPingingFirefox.value) return@launch
             _isPingingFirefox.value = true
