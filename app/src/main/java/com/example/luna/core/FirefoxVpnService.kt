@@ -501,7 +501,7 @@ class FirefoxVpnService : VpnService() {
             } catch (e: Throwable) {
                 Log.e(TAG, "Firefox VPN start failed", e)
                 val cause = e.cause ?: e
-                serviceError.value = cause.message ?: "Firefox VPN connection failed"
+                serviceError.value = cause.message ?: "Lina connection failed"
                 serviceState.value = VpnState.ERROR
                 stopVpn(keepError = true)
             }

@@ -110,7 +110,7 @@ fun FirefoxVpnPage(
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Firefox VPN", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
+                    Text("Lina", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
                     Text("Mozilla Fastly • 50GB Free Tier", fontSize = 11.sp, color = foxOrange)
                 }
                 if (session.loggedIn) {
@@ -420,7 +420,7 @@ fun FirefoxVpnPage(
                 val ctx = LocalContext.current
                 var firefoxMtu by remember { mutableIntStateOf(MtuPrefs.getFirefoxMtu(ctx)) }
                 MtuSettingCard(
-                    coreLabel = "Firefox VPN",
+                    coreLabel = "Lina",
                     currentMtu = firefoxMtu,
                     isConnected = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING,
                     onMtuChanged = { newMtu ->

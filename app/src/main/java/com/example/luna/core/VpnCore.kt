@@ -4,8 +4,8 @@ import kotlinx.coroutines.flow.StateFlow
 
 enum class VpnCoreType(val displayName: String, val subtitle: String) {
     WIREGUARD("WireGuard", "Fast kernel/Go UDP tunnel"),
-    LANTERN("Lantern", "Censorship-resistant Go core"),
-    FIREFOX("Firefox VPN", "Mozilla Fastly HTTP/2 & HTTP/3")
+    LANTERN("Crystal", "Censorship-resistant Go core"),
+    FIREFOX("Lina", "Mozilla Fastly HTTP/2 & HTTP/3")
 }
 
 enum class VpnState {

@@ -61,7 +61,7 @@ class ProfileRepository(context: Context) {
         if (raw.isNullOrBlank()) {
             val defaultLantern = VpnProfile(
                 id = UUID.randomUUID().toString(),
-                name = "Lantern Free (Auto)",
+                name = "Crystal Free (Auto)",
                 coreType = VpnCoreType.LANTERN,
                 configContent = "auto"
             )

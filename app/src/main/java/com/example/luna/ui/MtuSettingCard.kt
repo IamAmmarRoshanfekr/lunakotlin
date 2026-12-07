@@ -48,7 +48,7 @@ fun MtuSettingCard(
                 MtuPreset(1380, "WiFi"),
                 MtuPreset(1420, "Fiber")
             )
-            coreLabel.contains("Lantern", ignoreCase = true) -> listOf(
+            (coreLabel.contains("Lantern", ignoreCase = true) || coreLabel.contains("Crystal", ignoreCase = true)) -> listOf(
                 MtuPreset(9000, "Best", isBest = true),
                 MtuPreset(1500, "Standard"),
                 MtuPreset(1420, "WiFi"),

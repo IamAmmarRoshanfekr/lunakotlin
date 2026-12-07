@@ -386,7 +386,7 @@ class LanternVpnService : VpnService() {
         val msg = raw.orEmpty().trim()
         val low = msg.lowercase()
         return when {
-            msg.isBlank() -> "Lantern failed to connect. Tap Retry."
+            msg.isBlank() -> "Crystal failed to connect. Tap Retry."
             "already connected" in low -> "Already connected. Tap Disconnect first."
             "tunnel is currently" in low -> "Tunnel is busy. Wait a moment and tap Retry."
             "no outbounds" in low || "no servers" in low -> "No servers loaded yet. Tap Refresh or retry."

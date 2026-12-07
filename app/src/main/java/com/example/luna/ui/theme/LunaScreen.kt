@@ -48,16 +48,17 @@ private data class CoreTileItem(
     val description: String,
     val icon: ImageVector,
     val accentColor: Color,
-    val coreType: VpnCoreType? = null
+    val coreType: VpnCoreType? = null,
+    val enabled: Boolean = true
 )
 
 private val lunaCoreCatalog = listOf(
-    CoreTileItem("lantern", "Lantern", "Auto & Free Countries", "Iran-optimized Radiance core with LocalDNS, Smart Routing, and free servers.", Icons.Default.Lightbulb, Color(0xFF00D6B9), VpnCoreType.LANTERN),
-    CoreTileItem("wg", "WireGuard", "Fast .conf UDP Tunnel", "High-speed encrypted UDP VPN. Import .conf files or paste configs.", Icons.Default.Bolt, Color(0xFFE53955), VpnCoreType.WIREGUARD),
-    CoreTileItem("firefox", "Firefox VPN", "Mozilla Fastly 50GB", "Free Mozilla IP Protection over Fastly HTTP/2 & HTTP/3 with Iran TLS fragmentation.", Icons.Default.Public, Color(0xFFFF7139), VpnCoreType.FIREFOX),
-    CoreTileItem("scanner", "Clean IP Scanner", "Cloudflare & Fastly", "Scan Iran-clean Cloudflare & Fastly edge IPs with real TLS + speed benchmarks.", Icons.Default.Radar, Color(0xFF00C2FF), null),
+    CoreTileItem("lantern", "Crystal", "Auto & Free Countries", "Iran-optimized core with LocalDNS, Smart Routing, and free servers.", Icons.Default.Lightbulb, Color(0xFF00D6B9), VpnCoreType.LANTERN, enabled = true),
+    CoreTileItem("firefox", "Lina", "Fastly HTTP/2 & HTTP/3", "High-speed Fastly HTTP/2 & HTTP/3 tunnel with Iran TLS fragmentation.", Icons.Default.Public, Color(0xFFFF7139), VpnCoreType.FIREFOX, enabled = true),
+    CoreTileItem("invoker", "Invoker", "Coming Soon", "Next-generation multi-transport VPN core. Currently disabled.", Icons.Default.AutoAwesome, Color(0xFF9B6BFF), null, enabled = false),
+    CoreTileItem("wg", "WireGuard", "Temporarily Disabled", "High-speed encrypted UDP VPN. Temporarily disabled.", Icons.Default.Bolt, Color(0xFFE53955), VpnCoreType.WIREGUARD, enabled = false),
+    CoreTileItem("scanner", "Clean IP Scanner", "Temporarily Disabled", "Scan Iran-clean Cloudflare & Fastly edge IPs. Temporarily disabled.", Icons.Default.Radar, Color(0xFF00C2FF), null, enabled = false),
 )
-
 private sealed interface LunaRoute {
     data object Hub : LunaRoute
     data object Lantern : LunaRoute
@@ -377,28 +378,36 @@ private fun LunaHubPage(
             modifier = Modifier.weight(1f)
         ) {
             items(lunaCoreCatalog) { item ->
-                val ready = item.id == "scanner" || (item.coreType != null && isCoreAvailable(item.coreType))
-
-                val isRunning = item.coreType == selectedCore && vpnState == VpnState.CONNECTED
+                val ready = item.enabled && (item.id == "scanner" || (item.coreType != null && isCoreAvailable(item.coreType)))
+                val isRunning = item.enabled && item.coreType == selectedCore && vpnState == VpnState.CONNECTED
+                val cardBg = if (item.enabled) LunaGlass else LunaGlass.copy(alpha = 0.42f)
+                val cardBorder = when {
+                    isRunning -> LunaGreen
+                    item.enabled -> LunaBorder
+                    else -> LunaBorder.copy(alpha = 0.45f)
+                }
+                val iconTint = if (item.enabled) item.accentColor else LunaTextMuted.copy(alpha = 0.6f)
+                val iconBg = if (item.enabled) item.accentColor.copy(alpha = 0.18f) else LunaTextMuted.copy(alpha = 0.10f)
                 Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(LunaGlass)
-                        .border(if (isRunning) 1.5.dp else 1.dp, if (isRunning) LunaGreen else LunaBorder, RoundedCornerShape(22.dp))
-                        .clickable { onOpenCore(item) }.padding(16.dp)
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(cardBg)
+                        .border(if (isRunning) 1.5.dp else 1.dp, cardBorder, RoundedCornerShape(22.dp))
+                        .then(if (item.enabled) Modifier.clickable { onOpenCore(item) } else Modifier)
+                        .padding(16.dp)
                 ) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(item.accentColor.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
-                            Icon(item.icon, null, tint = item.accentColor, modifier = Modifier.size(22.dp))
+                        Box(Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(iconBg), contentAlignment = Alignment.Center) {
+                            Icon(item.icon, null, tint = iconTint, modifier = Modifier.size(22.dp))
                         }
                         Text(
-                            text = when { isRunning -> "ACTIVE"; ready -> "OPEN"; else -> "SETUP" },
+                            text = when { !item.enabled -> "DISABLED"; isRunning -> "ACTIVE"; ready -> "OPEN"; else -> "SETUP" },
                             fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                            color = when { isRunning -> LunaGreen; ready -> item.accentColor; else -> LunaTextMuted }
+                            color = when { !item.enabled -> LunaTextMuted.copy(alpha = 0.7f); isRunning -> LunaGreen; ready -> item.accentColor; else -> LunaTextMuted }
                         )
                     }
                     Spacer(Modifier.height(14.dp))
-                    Text(item.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
+                    Text(item.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = if (item.enabled) Color.White else Color.White.copy(alpha = 0.5f))
                     Spacer(Modifier.height(3.dp))
-                    Text(item.subtitle, fontSize = 12.sp, color = LunaTextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(item.subtitle, fontSize = 12.sp, color = if (item.enabled) LunaTextMuted else LunaTextMuted.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -459,7 +468,7 @@ private fun LanternVpnPage(
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Lantern", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
+                    Text("Crystal", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
                     Text(
                         if (hasRadiance) "Iran Optimized • LocalDNS + Smart Route" else "Rebuild lantern-core.aar",
                         fontSize = 11.sp, color = if (hasRadiance) lanternTeal else lanternGold
@@ -479,7 +488,7 @@ private fun LanternVpnPage(
             val isError = vpnState == VpnState.ERROR
 
             val heroTitle = when (vpnState) {
-                VpnState.CONNECTED -> "Protected by Lantern"
+                VpnState.CONNECTED -> "Protected by Crystal"
                 VpnState.CONNECTING -> "Connecting..."
                 VpnState.DISCONNECTING -> "Disconnecting..."
                 VpnState.ERROR -> "Connection Failed"
@@ -620,7 +629,7 @@ private fun LanternVpnPage(
             val ctx = LocalContext.current
             var lanternMtu by remember { mutableIntStateOf(MtuPrefs.getLanternMtu(ctx)) }
             MtuSettingCard(
-                coreLabel = "Lantern",
+                coreLabel = "Crystal",
                 currentMtu = lanternMtu,
                 isConnected = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING,
                 onMtuChanged = { newMtu ->

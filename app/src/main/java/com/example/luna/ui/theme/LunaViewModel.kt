@@ -402,7 +402,7 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     private fun buildLanternProfile(location: LanternLocationItem): VpnProfile {
         return VpnProfile(
             id = "lantern_${location.id}",
-            name = "Lantern • ${location.title}",
+            name = "Crystal • ${location.title}",
             coreType = VpnCoreType.LANTERN,
             configContent = location.configValue
         )
@@ -846,7 +846,7 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     fun setFirefoxProtocol(proto: String) {
         _firefoxProtocol.value = proto
         repository.setFirefoxProtocol(proto)
-        _uiMessage.value = "Firefox transport set to ${proto.uppercase()}"
+        _uiMessage.value = "Lina transport set to ${proto.uppercase()}"
     }
 
     fun selectFirefoxServer(server: FirefoxServerItem) {
@@ -883,7 +883,7 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
         }.toString()
         return VpnProfile(
             id = "firefox_default",
-            name = "Firefox VPN • ${chosen?.name ?: "Auto"}",
+            name = "Lina • ${chosen?.name ?: "Auto"}",
             coreType = VpnCoreType.FIREFOX,
             configContent = cfg
         )
