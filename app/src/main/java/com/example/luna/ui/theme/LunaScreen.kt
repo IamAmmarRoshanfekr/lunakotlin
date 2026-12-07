@@ -473,49 +473,121 @@ private fun LanternVpnPage(
         }
 
         item {
+            val isConnecting = vpnState == VpnState.CONNECTING
+            val isDisconnecting = vpnState == VpnState.DISCONNECTING
+            val isConnected = vpnState == VpnState.CONNECTED
+            val isError = vpnState == VpnState.ERROR
+
+            val heroTitle = when (vpnState) {
+                VpnState.CONNECTED -> "Protected by Lantern"
+                VpnState.CONNECTING -> "Connecting..."
+                VpnState.DISCONNECTING -> "Disconnecting..."
+                VpnState.ERROR -> "Connection Failed"
+                VpnState.DISCONNECTED -> "Tap to Connect"
+            }
+            val buttonLabel = when (vpnState) {
+                VpnState.CONNECTED -> "DISCONNECT"
+                VpnState.CONNECTING -> "CANCEL"
+                VpnState.DISCONNECTING -> "STOPPING..."
+                VpnState.ERROR -> "RETRY"
+                VpnState.DISCONNECTED -> "CONNECT"
+            }
+            val heroSubtitle = when {
+                isConnected && !activeServerName.isNullOrBlank() -> "Active: $activeServerName"
+                isConnecting -> "Verifying access & finding fastest route..."
+                isDisconnecting -> "Closing secure tunnel..."
+                isError -> "Tap Retry or pick another server"
+                else -> "Selected: ${selectedLocation.title}"
+            }
+
             Column(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Color(0xFF0D2028))
-                    .border(1.dp, statusColor.copy(alpha = 0.35f), RoundedCornerShape(28.dp)).padding(vertical = 24.dp, horizontal = 20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(Color(0xFF0C1C23))
+                    .border(1.5.dp, statusColor.copy(alpha = if (isConnected || isError) 0.7f else 0.35f), RoundedCornerShape(26.dp))
+                    .padding(vertical = 22.dp, horizontal = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(148.dp).scale(pulse).clip(CircleShape).background(statusColor.copy(alpha = 0.14f)))
-                    Box(
-                        modifier = Modifier.size(118.dp).clip(CircleShape)
-                            .background(Brush.radialGradient(listOf(statusColor.copy(alpha = 0.38f), Color(0xFF08161C))))
-                            .border(2.5.dp, statusColor, CircleShape).clickable { onToggleConnect() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.PowerSettingsNew, "Connect", tint = Color.White, modifier = Modifier.size(48.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(134.dp)
+                        .scale(if (isConnecting || isConnected) pulse else 1f)
+                        .clip(CircleShape)
+                        .background(statusColor.copy(alpha = if (isConnected) 0.22f else 0.12f))
+                        .border(2.5.dp, statusColor, CircleShape)
+                        .clickable(enabled = hasRadiance && !isDisconnecting) { onToggleConnect() }
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        when (vpnState) {
+                            VpnState.CONNECTING, VpnState.DISCONNECTING -> {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(36.dp),
+                                    strokeWidth = 3.dp,
+                                    color = statusColor
+                                )
+                            }
+                            VpnState.CONNECTED -> {
+                                Icon(Icons.Default.Shield, null, tint = statusColor, modifier = Modifier.size(40.dp))
+                            }
+                            VpnState.ERROR -> {
+                                Icon(Icons.Default.Refresh, null, tint = statusColor, modifier = Modifier.size(40.dp))
+                            }
+                            VpnState.DISCONNECTED -> {
+                                Icon(Icons.Default.PowerSettingsNew, null, tint = Color.White, modifier = Modifier.size(40.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = buttonLabel,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (vpnState == VpnState.DISCONNECTED) Color.White else statusColor
+                        )
                     }
                 }
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    when (vpnState) {
-                        VpnState.CONNECTED -> "Protected by Lantern"
-                        VpnState.CONNECTING -> "Finding Fastest Iran Route..."
-                        VpnState.DISCONNECTING -> "Disconnecting..."
-                        VpnState.ERROR -> "Connection Failed"
-                        VpnState.DISCONNECTED -> "Tap to Connect"
-                    },
-                    fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White
-                )
+
+                Spacer(Modifier.height(14.dp))
+                Text(heroTitle, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White)
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    if (vpnState == VpnState.CONNECTED && !activeServerName.isNullOrBlank()) "Active: $activeServerName"
-                    else "${selectedLocation.flag}  ${selectedLocation.title}",
-                    fontSize = 13.sp, color = lanternTeal, fontWeight = FontWeight.Medium
-                )
-                if (vpnState == VpnState.CONNECTED) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                        Text("↓ ${formatBytesShort(stats.rxBytes)}", color = LunaCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text("↑ ${formatBytesShort(stats.txBytes)}", color = LunaGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(heroSubtitle, fontSize = 12.sp, color = if (isConnected) lanternTeal else Color(0xFF91B6C2))
+
+                if (isConnected) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF08141A))
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp)
+                    ) {
+                        Text("↓ ${formatBytesShort(stats.rxBytes)}", color = lanternTeal, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        Text("↑ ${formatBytesShort(stats.txBytes)}", color = lanternGold, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                     }
                 }
+
                 if (!coreError.isNullOrBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(coreError, fontSize = 12.sp, color = LunaRed)
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(LunaRed.copy(alpha = 0.14f))
+                            .border(1.dp, LunaRed.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.ErrorOutline, null, tint = LunaRed, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = coreError,
+                            color = LunaRed,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

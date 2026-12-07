@@ -60,8 +60,8 @@ class LunaAuthApi(context: Context) {
 
     private val client = OkHttpClient.Builder()
         .dns(iranSafeDns)
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
         .build()
 

@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 class VpnManager(context: Context) {
 
@@ -69,19 +70,35 @@ class VpnManager(context: Context) {
     @Volatile
     var preConnectGuard: (suspend () -> Boolean)? = null
 
+    private val connectInFlight = AtomicBoolean(false)
+
     suspend fun connect(profile: VpnProfile) {
-        val guard = preConnectGuard
-        if (guard != null && !guard()) {
-            return
+        if (!connectInFlight.compareAndSet(false, true)) return
+        try {
+            if (profile.coreType != _selectedCoreType.value) {
+                selectCore(profile.coreType)
+            }
+            // Immediately update UI so button responds on the very first frame
+            _errorMessage.value = null
+            _vpnState.value = VpnState.CONNECTING
+
+            val guard = preConnectGuard
+            if (guard != null && !guard()) {
+                _vpnState.value = VpnState.DISCONNECTED
+                return
+            }
+            _activeProfile.value = profile
+            cores.getValue(profile.coreType).connect(profile)
+        } catch (t: Throwable) {
+            _errorMessage.value = t.message?.take(100) ?: "Failed to start VPN"
+            _vpnState.value = VpnState.ERROR
+        } finally {
+            connectInFlight.set(false)
         }
-        if (profile.coreType != _selectedCoreType.value) {
-            selectCore(profile.coreType)
-        }
-        _activeProfile.value = profile
-        cores.getValue(profile.coreType).connect(profile)
     }
 
     suspend fun disconnect() {
+        _vpnState.value = VpnState.DISCONNECTING
         val current = cores.getValue(_selectedCoreType.value)
         current.disconnect()
     }

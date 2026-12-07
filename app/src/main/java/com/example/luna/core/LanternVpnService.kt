@@ -375,9 +375,35 @@ class LanternVpnService : VpnService() {
             } catch (e: Throwable) {
                 val cause = e.cause ?: e
                 Log.e(TAG, "Lantern start failed", cause)
-                serviceError.value = cause.message ?: "Lantern core failed to start"
+                serviceError.value = formatFriendlyError(cause.message)
                 serviceState.value = VpnState.ERROR
                 stopLanternTunnel(keepError = true)
+            }
+        }
+    }
+
+    private fun formatFriendlyError(raw: String?): String {
+        val msg = raw.orEmpty().trim()
+        val low = msg.lowercase()
+        return when {
+            msg.isBlank() -> "Lantern failed to connect. Tap Retry."
+            "already connected" in low -> "Already connected. Tap Disconnect first."
+            "tunnel is currently" in low -> "Tunnel is busy. Wait a moment and tap Retry."
+            "no outbounds" in low || "no servers" in low -> "No servers loaded yet. Tap Refresh or retry."
+            "timeout" in low || "deadline exceeded" in low -> "Connection timed out. Try another server or retry."
+            "unreachable" in low || "no active network" in low || "no route" in low -> "No internet connection detected."
+            "dns" in low || "lookup" in low -> "DNS lookup failed. Check your connection and retry."
+            else -> {
+                val cleaned = msg
+                    .substringBefore("|")
+                    .replace(Regex("""time="[^"]*"\s*"""), "")
+                    .replace(Regex("""level=\w+\s*"""), "")
+                    .replace(Regex("""pkg=\S+\s*"""), "")
+                    .replace(Regex("""source\.\w+=\S+\s*"""), "")
+                    .replace("msg=", "")
+                    .replace("\"", "")
+                    .trim()
+                if (cleaned.length > 95) cleaned.take(92) + "..." else cleaned.ifBlank { "Connection failed. Tap Retry." }
             }
         }
     }
@@ -565,7 +591,7 @@ class LanternVpnService : VpnService() {
             underlyingNetwork = null
             activeServerName.value = null
             if (!keepError) {
-                serviceState.value = VpnState.DISCONNECTED
+                if (!keepError) serviceState.value = VpnState.DISCONNECTED
             }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()

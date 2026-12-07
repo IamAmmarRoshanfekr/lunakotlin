@@ -47,6 +47,7 @@ class LanternCore(private val context: Context) : VpnCore {
             return
         }
         LanternVpnService.serviceError.value = null
+        LanternVpnService.serviceState.value = VpnState.CONNECTING
         val intent = Intent(context, LanternVpnService::class.java).apply {
             action = LanternVpnService.ACTION_CONNECT
             putExtra(LanternVpnService.EXTRA_CONFIG, profile.configContent)
