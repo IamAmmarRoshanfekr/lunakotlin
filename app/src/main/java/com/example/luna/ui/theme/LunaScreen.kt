@@ -121,7 +121,9 @@ fun LunaScreen(
     val ursaAuthBusy by viewModel.ursaAuthBusy.collectAsStateWithLifecycle()
     val ursaStatusMsg by viewModel.ursaStatusMsg.collectAsStateWithLifecycle()
     val isPingingUrsa by viewModel.isPingingUrsa.collectAsStateWithLifecycle()
-    val showAddUrsaAccount by viewModel.showAddUrsaAccount.collectAsStateWithLifecycle()
+        val showAddUrsaAccount by viewModel.showAddUrsaAccount.collectAsStateWithLifecycle()
+    val ursaAntiDpiMode by viewModel.ursaAntiDpiMode.collectAsStateWithLifecycle()
+    val ursaScanSummary by viewModel.ursaScanSummary.collectAsStateWithLifecycle()
     val firefoxServers by viewModel.firefoxServers.collectAsStateWithLifecycle()
     val firefoxSelectedHost by viewModel.firefoxSelectedHost.collectAsStateWithLifecycle()
     val firefoxFragment by viewModel.firefoxFragment.collectAsStateWithLifecycle()
@@ -422,7 +424,10 @@ fun LunaScreen(
                         onPingAll = { viewModel.pingUrsaServers() },
                         onAutoFastest = { viewModel.autoSelectFastestUrsa() },
                         onRefreshServers = { viewModel.refreshUrsaServers() },
-                        activeOtherCore = if (selectedCore != VpnCoreType.URSA && vpnState == VpnState.CONNECTED) selectedCore else null
+                                                activeOtherCore = if (selectedCore != VpnCoreType.URSA && vpnState == VpnState.CONNECTED) selectedCore else null,
+                        antiDpiMode = ursaAntiDpiMode,
+                        scanSummary = ursaScanSummary,
+                        onSelectAntiDpiMode = { viewModel.setUrsaAntiDpiMode(it) }
                     )
 
                     LunaRoute.Firefox -> FirefoxVpnPage(

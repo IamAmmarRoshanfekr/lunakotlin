@@ -1,4 +1,5 @@
 package com.luna.vpn.ui
+import com.luna.vpn.core.UrsaScanSummary
 import com.luna.vpn.data.UrsaPrefs
 import com.luna.vpn.core.UrsaVpnService
 import com.luna.vpn.core.UrsaSessionInfo
@@ -940,7 +941,13 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     val ursaSmartBypass: StateFlow<Boolean> = _ursaSmartBypass
 
     private val _ursaFragment = MutableStateFlow(true)
-    val ursaFragment: StateFlow<Boolean> = _ursaFragment
+        val ursaFragment: StateFlow<Boolean> = _ursaFragment
+
+    private val _ursaAntiDpiMode = MutableStateFlow("auto")
+    val ursaAntiDpiMode: StateFlow<String> = _ursaAntiDpiMode
+
+    private val _ursaScanSummary = MutableStateFlow(UrsaScanSummary())
+    val ursaScanSummary: StateFlow<UrsaScanSummary> = _ursaScanSummary
 
     private val _ursaRelayUrl = MutableStateFlow("")
     val ursaRelayUrl: StateFlow<String> = _ursaRelayUrl
@@ -961,7 +968,9 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
     init {
         _ursaSelectedHost.value = ursaPrefs.getSelectedHost()
         _ursaSmartBypass.value = ursaPrefs.getSmartBypass()
-        _ursaFragment.value = ursaPrefs.getFragment()
+                _ursaFragment.value = ursaPrefs.getFragment()
+        _ursaAntiDpiMode.value = ursaPrefs.getAntiDpiMode()
+        UrsaVpnService.setAntiDpiModeLive(if (_ursaFragment.value) _ursaAntiDpiMode.value else "off")
         _ursaRelayUrl.value = ursaPrefs.getRelayUrl()
         loadUrsaState()
     }
@@ -973,7 +982,8 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
             val session = withContext(Dispatchers.IO) { UrsaVpnService.getSessionInfo(dataDir) }
             val accounts = withContext(Dispatchers.IO) { UrsaVpnService.getAccounts(dataDir) }
             _ursaSession.value = session
-            _ursaAccounts.value = accounts
+                        _ursaAccounts.value = accounts
+            _ursaScanSummary.value = withContext(Dispatchers.IO) { UrsaVpnService.getScanSummary(dataDir) }
             if (_ursaServers.value.isEmpty()) {
                 val list = withContext(Dispatchers.IO) { UrsaVpnService.fetchServers(dataDir, relay) }
                 if (list.isNotEmpty()) {
@@ -1082,9 +1092,27 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
         UrsaVpnService.setSmartBypassLive(enabled)
     }
 
-    fun toggleUrsaFragment(enabled: Boolean) {
+        fun toggleUrsaFragment(enabled: Boolean) {
         _ursaFragment.value = enabled
         ursaPrefs.setFragment(enabled)
+        UrsaVpnService.setAntiDpiModeLive(if (enabled) _ursaAntiDpiMode.value else "off")
+    }
+
+    fun setUrsaAntiDpiMode(mode: String) {
+        val clean = when (mode) {
+            "record_split", "micro_frag", "off" -> mode
+            else -> "auto"
+        }
+        _ursaAntiDpiMode.value = clean
+        ursaPrefs.setAntiDpiMode(clean)
+        if (clean == "off" && _ursaFragment.value) {
+            _ursaFragment.value = false
+            ursaPrefs.setFragment(false)
+        } else if (clean != "off" && !_ursaFragment.value) {
+            _ursaFragment.value = true
+            ursaPrefs.setFragment(true)
+        }
+        UrsaVpnService.setAntiDpiModeLive(clean)
     }
 
     fun selectUrsaServer(server: UrsaServerItem) {
@@ -1099,11 +1127,22 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshUrsaServers() {
+        fun refreshUrsaServers() {
         viewModelScope.launch {
+            if (_isPingingUrsa.value) return@launch
+            _isPingingUrsa.value = true
             val dataDir = ursaAppCtx.filesDir.absolutePath
             val list = withContext(Dispatchers.IO) { UrsaVpnService.fetchServers(dataDir, _ursaRelayUrl.value) }
-            if (list.isNotEmpty()) _ursaServers.value = list
+            val sum = withContext(Dispatchers.IO) { UrsaVpnService.getScanSummary(dataDir) }
+            _ursaScanSummary.value = sum
+            if (list.isNotEmpty()) {
+                _ursaServers.value = list
+                val cachedIps = list.sumOf { it.cachedIpCount }.coerceAtLeast(sum.totalCachedIps)
+                _uiMessage.value = "Synced ${list.size} Ursa nodes ($cachedIps cached IPs)"
+            } else {
+                _uiMessage.value = "Could not sync Ursa server list"
+            }
+            _isPingingUrsa.value = false
         }
     }
 
@@ -1112,14 +1151,31 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
             if (_isPingingUrsa.value) return@launch
             _isPingingUrsa.value = true
             val dataDir = ursaAppCtx.filesDir.absolutePath
+            val mode = _ursaAntiDpiMode.value
             val list = withContext(Dispatchers.IO) {
-                UrsaVpnService.pingServers(dataDir, _ursaRelayUrl.value, _ursaFragment.value)
+                UrsaVpnService.pingServers(dataDir, _ursaRelayUrl.value, _ursaFragment.value, mode)
             }
+            val sum = withContext(Dispatchers.IO) { UrsaVpnService.getScanSummary(dataDir) }
+            _ursaScanSummary.value = sum
             if (list.isNotEmpty()) {
-                _ursaServers.value = list.sortedWith(
-                    compareBy<UrsaServerItem> { if (it.reachable && it.pingMs > 0) 0 else 1 }
-                        .thenBy { if (it.pingMs > 0) it.pingMs else Int.MAX_VALUE }
+                val sorted = list.sortedWith(
+                    compareBy<UrsaServerItem> {
+                        when {
+                            it.reachable && it.pingMs > 0 -> 0
+                            it.diagTag == "DPI_RESET" -> 1
+                            else -> 2
+                        }
+                    }.thenBy { if (it.pingMs > 0) it.pingMs else Int.MAX_VALUE }
                 )
+                _ursaServers.value = sorted
+                val okCnt = sorted.count { it.reachable && it.pingMs > 0 }
+                val dpiCnt = sorted.count { it.diagTag == "DPI_RESET" }
+                val ipCnt = sorted.count { it.diagTag == "IP_BLOCK" }
+                _uiMessage.value = if (okCnt > 0) {
+                    "Ursa scan: $okCnt reachable · $dpiCnt DPI · $ipCnt IP block"
+                } else {
+                    "Ursa scan: 0 reachable · $dpiCnt DPI reset · $ipCnt IP block"
+                }
             }
             _isPingingUrsa.value = false
         }
@@ -1130,22 +1186,33 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
             if (_isPingingUrsa.value) return@launch
             _isPingingUrsa.value = true
             val dataDir = ursaAppCtx.filesDir.absolutePath
+            val mode = _ursaAntiDpiMode.value
             val list = withContext(Dispatchers.IO) {
-                UrsaVpnService.pingServers(dataDir, _ursaRelayUrl.value, _ursaFragment.value)
+                UrsaVpnService.pingServers(dataDir, _ursaRelayUrl.value, _ursaFragment.value, mode)
             }
+            val sum = withContext(Dispatchers.IO) { UrsaVpnService.getScanSummary(dataDir) }
+            _ursaScanSummary.value = sum
             if (list.isNotEmpty()) {
                 val sorted = list.sortedWith(
-                    compareBy<UrsaServerItem> { if (it.reachable && it.pingMs > 0) 0 else 1 }
-                        .thenBy { if (it.pingMs > 0) it.pingMs else Int.MAX_VALUE }
+                    compareBy<UrsaServerItem> {
+                        when {
+                            it.reachable && it.pingMs > 0 -> 0
+                            it.diagTag == "DPI_RESET" -> 1
+                            else -> 2
+                        }
+                    }.thenBy { if (it.pingMs > 0) it.pingMs else Int.MAX_VALUE }
                 )
                 _ursaServers.value = sorted
                 val best = sorted.firstOrNull { it.reachable && it.pingMs > 0 }
                 if (best != null) {
                     _ursaSelectedHost.value = best.hostname
                     ursaPrefs.setSelectedHost(best.hostname)
-                    _uiMessage.value = "Fastest Ursa node: ${best.name} (${best.pingMs} ms)"
+                    val modeTag = best.bestMode.ifBlank { mode }
+                    _uiMessage.value = "Fastest Ursa: ${best.name} (${best.pingMs} ms · $modeTag)"
                 } else {
-                    _uiMessage.value = "No reachable Ursa node found right now"
+                    val dpiCnt = sorted.count { it.diagTag == "DPI_RESET" }
+                    val ipCnt = sorted.count { it.diagTag == "IP_BLOCK" }
+                    _uiMessage.value = "No reachable Ursa node ($dpiCnt DPI reset · $ipCnt IP block)"
                 }
             }
             _isPingingUrsa.value = false
@@ -1156,7 +1223,7 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
         val chosen = _ursaServers.value.firstOrNull { it.hostname == _ursaSelectedHost.value }
         val cfg = JSONObject().apply {
             put("host", chosen?.hostname ?: _ursaSelectedHost.value)
-            put("port", chosen?.port ?: 443)
+            put("port", chosen?.port ?: 8080)
             put("fragment", _ursaFragment.value)
             put("smartBypass", _ursaSmartBypass.value)
             put("relayUrl", _ursaRelayUrl.value)
