@@ -3,6 +3,7 @@ package com.luna.vpn.core
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -16,6 +17,9 @@ import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.luna.vpn.MainActivity
+import com.luna.vpn.ui.theme.LunaLanguage
+import com.luna.vpn.ui.theme.LunaUiPrefs
 import com.luna.vpn.data.MtuPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -201,14 +205,23 @@ class LanternVpnService : VpnService() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) return START_STICKY
+        when (intent.action) {
             ACTION_CONNECT -> {
                 val config = intent.getStringExtra(EXTRA_CONFIG).orEmpty()
                 startLanternTunnel(config)
+                return START_STICKY
             }
-            ACTION_DISCONNECT -> stopLanternTunnel()
+            ACTION_DISCONNECT -> {
+                stopLanternTunnel()
+                return START_NOT_STICKY
+            }
         }
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep Crystal VPN foreground service alive when app is swiped from Recents
     }
 
     private fun readNetSnapshot(cm: ConnectivityManager, net: Network? = cm.activeNetwork): NetSnapshot {
@@ -285,10 +298,11 @@ class LanternVpnService : VpnService() {
     }
 
     private fun startLanternTunnel(config: String) {
-        startForeground(NOTIFICATION_ID, buildNotification("Starting Lantern..."))
+        startForeground(NOTIFICATION_ID, buildNotification(crystalNotifText("starting", 0), false))
         if (!isNativeBridgePresent()) {
             serviceError.value = "Lantern core binary (luna-core.aar) is not in app/libs/ yet."
             serviceState.value = VpnState.ERROR
+            VpnSessionClock.clear()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
@@ -297,7 +311,7 @@ class LanternVpnService : VpnService() {
         serviceError.value = null
         serviceState.value = VpnState.CONNECTING
         val userMtu = MtuPrefs.getLanternMtu(this)
-        startForeground(NOTIFICATION_ID, buildNotification("Connecting Lantern (MTU $userMtu)..."))
+        startForeground(NOTIFICATION_ID, buildNotification(crystalNotifText("connecting", userMtu), false))
 
         scope.launch {
             try {
@@ -371,7 +385,8 @@ class LanternVpnService : VpnService() {
 
                 serviceState.value = VpnState.CONNECTED
                 val nm = getSystemService(NotificationManager::class.java)
-                nm.notify(NOTIFICATION_ID, buildNotification("Connected via Lantern (MTU $userMtu)"))
+                VpnSessionClock.markConnected()
+                nm.notify(NOTIFICATION_ID, buildNotification(crystalNotifText("connected", userMtu), true))
             } catch (e: Throwable) {
                 val cause = e.cause ?: e
                 Log.e(TAG, "Lantern start failed", cause)
@@ -593,25 +608,71 @@ class LanternVpnService : VpnService() {
             if (!keepError) {
                 if (!keepError) serviceState.value = VpnState.DISCONNECTED
             }
+            VpnSessionClock.clear()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun crystalNotifText(stage: String, mtu: Int): String {
+        val isFa = runCatching { LunaUiPrefs.getLanguage(applicationContext) == LunaLanguage.FARSI }.getOrDefault(false)
+        return when (stage) {
+            "starting" -> if (isFa) "\u062F\u0631 \u062D\u0627\u0644 \u0631\u0627\u0647\u200C\u0627\u0646\u062F\u0627\u0632\u06CC \u06A9\u0631\u06CC\u0633\u062A\u0627\u0644\u2026" else "Starting Crystal\u2026"
+            "connecting" -> if (isFa) "\u062F\u0631 \u062D\u0627\u0644 \u0627\u062A\u0635\u0627\u0644 \u0628\u0647 \u06A9\u0631\u06CC\u0633\u062A\u0627\u0644 (MTU $mtu)\u2026" else "Connecting Crystal (MTU $mtu)\u2026"
+            else -> if (isFa) "\u0645\u062A\u0635\u0644 \u0634\u062F \u00B7 \u06A9\u0631\u06CC\u0633\u062A\u0627\u0644 (MTU $mtu)" else "Connected via Crystal (MTU $mtu)"
+        }
+    }
+
+    private fun buildNotification(text: String, isConnected: Boolean = false): Notification {
+        val isFa = runCatching { LunaUiPrefs.getLanguage(applicationContext) == LunaLanguage.FARSI }.getOrDefault(false)
         val nm = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Luna VPN Service",
+            if (isFa) "\u0633\u0631\u0648\u06CC\u0633 \u0648\u06CC\u200C\u067E\u06CC\u200C\u0627\u0646 \u0644\u0648\u0646\u0627" else "Luna VPN Service",
             NotificationManager.IMPORTANCE_LOW
         )
         nm.createNotificationChannel(channel)
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Luna VPN")
+
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(EXTRA_OPEN_CORE, VpnCoreType.LANTERN.name)
+        }
+        val contentPi = PendingIntent.getActivity(
+            this,
+            2001,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val disconnectIntent = Intent(this, LanternVpnService::class.java).apply {
+            action = ACTION_DISCONNECT
+        }
+        val disconnectPi = PendingIntent.getService(
+            this,
+            2002,
+            disconnectIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(if (isFa) "\u0644\u0648\u0646\u0627 \u00B7 \u06A9\u0631\u06CC\u0633\u062A\u0627\u0644" else "Luna \u00B7 Crystal")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentIntent(contentPi)
             .setOngoing(true)
-            .build()
+            .setOnlyAlertOnce(true)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                if (isFa) "\u0642\u0637\u0639 \u0627\u062A\u0635\u0627\u0644" else "Disconnect",
+                disconnectPi
+            )
+
+        if (isConnected) {
+            builder.setWhen(VpnSessionClock.connectedWallClockMs())
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+        }
+        return builder.build()
     }
 
     override fun onDestroy() {

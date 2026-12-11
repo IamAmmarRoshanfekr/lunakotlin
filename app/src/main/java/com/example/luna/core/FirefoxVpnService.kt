@@ -14,6 +14,9 @@ import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.luna.vpn.MainActivity
+import com.luna.vpn.ui.theme.LunaLanguage
+import com.luna.vpn.ui.theme.LunaUiPrefs
 import com.luna.vpn.data.FirefoxPrefs
 import com.luna.vpn.data.MtuPrefs
 import kotlinx.coroutines.CoroutineScope
@@ -399,7 +402,8 @@ class FirefoxVpnService : VpnService() {
     private var lastNetworkHandle: Long = -1L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action ?: return START_NOT_STICKY
+        if (intent == null) return START_STICKY
+        val action = intent.action ?: return START_STICKY
         if (action == ACTION_DISCONNECT || action.endsWith("STOP") || action.endsWith("DISCONNECT")) {
             stopVpn(keepError = false)
             return START_NOT_STICKY
@@ -418,7 +422,7 @@ class FirefoxVpnService : VpnService() {
         }
         val cleanIp = intent.getStringExtra(EXTRA_CLEAN_IP) ?: prefs.getCleanIp()
 
-        startForeground(NOTIF_ID, buildNotification("Connecting Firefox VPN..."))
+        startForeground(NOTIF_ID, buildNotification(linaNotifText("connecting", 0), false))
         startVpn(host, port, protocol, fragment, relayUrl, smartBypass, cleanIp)
         return START_STICKY
     }
@@ -497,7 +501,8 @@ class FirefoxVpnService : VpnService() {
                 )
 
                 serviceState.value = VpnState.CONNECTED
-                updateNotification("Connected • 4x Fastly Pool (MTU $mtu)")
+                VpnSessionClock.markConnected()
+                updateNotification(linaNotifText("connected", mtu), true)
             } catch (e: Throwable) {
                 Log.e(TAG, "Firefox VPN start failed", e)
                 val cause = e.cause ?: e
@@ -579,12 +584,17 @@ class FirefoxVpnService : VpnService() {
                     serviceState.value = VpnState.DISCONNECTED
                 }
                 withContext(Dispatchers.Main) {
+                    VpnSessionClock.clear()
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
                 isStopping.set(false)
             }
         }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep Lina VPN foreground service alive when app is swiped from Recents
     }
 
     override fun onRevoke() {
@@ -598,32 +608,68 @@ class FirefoxVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun linaNotifText(stage: String, mtu: Int): String {
+        val isFa = runCatching { LunaUiPrefs.getLanguage(applicationContext) == LunaLanguage.FARSI }.getOrDefault(false)
+        return when (stage) {
+            "connecting" -> if (isFa) "\u062F\u0631 \u062D\u0627\u0644 \u0627\u062A\u0635\u0627\u0644 \u0628\u0647 \u0644\u06CC\u0646\u0627\u2026" else "Connecting Lina\u2026"
+            else -> if (isFa) "\u0645\u062A\u0635\u0644 \u0634\u062F \u00B7 \u0644\u06CC\u0646\u0627 (MTU $mtu)" else "Connected \u00B7 Fastly Pool (MTU $mtu)"
+        }
+    }
+
+    private fun buildNotification(text: String, isConnected: Boolean = false): Notification {
+        val isFa = runCatching { LunaUiPrefs.getLanguage(applicationContext) == LunaLanguage.FARSI }.getOrDefault(false)
         val nm = getSystemService(NotificationManager::class.java)
         val ch = NotificationChannel(
             CHANNEL_ID,
-            "Luna Firefox VPN",
+            if (isFa) "\u0644\u0648\u0646\u0627 \u00B7 \u0644\u06CC\u0646\u0627" else "Luna Lina VPN",
             NotificationManager.IMPORTANCE_LOW
         )
         nm?.createNotificationChannel(ch)
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: Intent()
+
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(EXTRA_OPEN_CORE, VpnCoreType.FIREFOX.name)
+        }
         val pi = PendingIntent.getActivity(
             this,
-            0,
-            launchIntent,
+            3001,
+            openIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Luna · Firefox VPN")
+
+        val disconnectIntent = Intent(this, FirefoxVpnService::class.java).apply {
+            action = ACTION_DISCONNECT
+        }
+        val disconnectPi = PendingIntent.getService(
+            this,
+            3002,
+            disconnectIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(if (isFa) "\u0644\u0648\u0646\u0627 \u00B7 \u0644\u06CC\u0646\u0627" else "Luna \u00B7 Lina")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentIntent(pi)
             .setOngoing(true)
-            .build()
+            .setOnlyAlertOnce(true)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                if (isFa) "\u0642\u0637\u0639 \u0627\u062A\u0635\u0627\u0644" else "Disconnect",
+                disconnectPi
+            )
+
+        if (isConnected) {
+            builder.setWhen(VpnSessionClock.connectedWallClockMs())
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+        }
+        return builder.build()
     }
 
-    private fun updateNotification(text: String) {
+    private fun updateNotification(text: String, isConnected: Boolean = false) {
         val nm = getSystemService(NotificationManager::class.java) ?: return
-        nm.notify(NOTIF_ID, buildNotification(text))
+        nm.notify(NOTIF_ID, buildNotification(text, isConnected))
     }
 }

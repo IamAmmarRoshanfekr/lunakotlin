@@ -11,13 +11,14 @@
         android:allowBackup="true"
         android:label="Luna"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.NoActionBar"
-        android:icon="@drawable/ic_luna_logo"
-        android:roundIcon="@drawable/ic_luna_logo">
+        android:theme="@style/Theme.Luna"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round">
 
 
         <activity
             android:name=".MainActivity"
+            android:launchMode="singleTop"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -38,6 +39,7 @@
         <!-- Lantern (and future TUN/proxy cores) VPN Service -->
         <service
             android:name=".core.LanternVpnService"
+            android:stopWithTask="false"
             android:exported="false"
             android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
@@ -51,6 +53,7 @@
         <!-- Firefox VPN (Mozilla Fastly) Service -->
         <service
             android:name=".core.FirefoxVpnService"
+            android:stopWithTask="false"
             android:exported="false"
             android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
@@ -62,5 +65,18 @@
                 android:value="vpn" />
         </service>
 
+            <service
+            android:name=".core.UrsaVpnService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="specialUse">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="vpn" />
+        </service>
     </application>
 </manifest>

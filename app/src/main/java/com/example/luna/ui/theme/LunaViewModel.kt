@@ -1,4 +1,9 @@
 package com.luna.vpn.ui
+import com.luna.vpn.data.UrsaPrefs
+import com.luna.vpn.core.UrsaVpnService
+import com.luna.vpn.core.UrsaSessionInfo
+import com.luna.vpn.core.UrsaServerItem
+import com.luna.vpn.core.UrsaAccountItem
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
@@ -358,6 +363,7 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
         val loaded = repository.loadProfiles()
         _profiles.value = loaded
         selectDefaultProfileForCore(vpnManager.selectedCoreType.value)
+        loadFirefoxState()
     }
 
     fun hasLanternRadianceCore(): Boolean = LanternVpnService.hasRadianceCore()
@@ -584,22 +590,34 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
         _uiMessage.value = message
     }
 
+    private val pendingToggleCore = java.util.concurrent.atomic.AtomicReference<VpnCoreType?>(null)
+
+    fun setPendingToggleCore(core: VpnCoreType) {
+        pendingToggleCore.set(core)
+    }
+
     fun toggleConnection() {
         viewModelScope.launch {
+            val activeCore = vpnManager.selectedCoreType.value
+            val targetCore = pendingToggleCore.getAndSet(null) ?: activeCore
             val state = vpnManager.vpnState.value
-            if (state == VpnState.CONNECTED || state == VpnState.CONNECTING) {
+            val isLive = state == VpnState.CONNECTED || state == VpnState.CONNECTING
+
+            // Disconnect only when user taps the SAME core that is currently active
+            if (isLive && targetCore == activeCore) {
                 vpnManager.disconnect()
                 return@launch
             }
 
-            if (vpnManager.selectedCoreType.value == VpnCoreType.LANTERN) {
+            // Switching to a different core: validate target BEFORE disconnecting active core!
+            if (targetCore == VpnCoreType.LANTERN) {
                 val chosen = _lanternLocations.value.firstOrNull {
                     it.id == _selectedLanternLocationId.value
                 } ?: defaultLanternLocations.first()
                 vpnManager.connect(buildLanternProfile(chosen))
                 return@launch
             }
-            if (vpnManager.selectedCoreType.value == VpnCoreType.FIREFOX) {
+            if (targetCore == VpnCoreType.FIREFOX) {
                 if (!_firefoxSession.value.loggedIn) {
                     _uiMessage.value = "Sign in with your Mozilla/Firefox account first"
                     return@launch
@@ -607,11 +625,24 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
                 vpnManager.connect(buildFirefoxProfile())
                 return@launch
             }
+            if (targetCore == VpnCoreType.URSA) {
+                val dataDir = ursaAppCtx.filesDir.absolutePath
+                val freshSession = withContext(Dispatchers.IO) {
+                    UrsaVpnService.getSessionInfo(dataDir)
+                }
+                _ursaSession.value = freshSession
+                if (!freshSession.loggedIn) {
+                    _uiMessage.value = "Sign in with your TunnelBear (Ursa) account first"
+                    return@launch
+                }
+                vpnManager.connect(buildUrsaProfile())
+                return@launch
+            }
 
             val profile = _profiles.value.firstOrNull { it.id == _selectedProfileId.value }
             if (profile == null) {
                 _uiMessage.value =
-                    "Import or add a ${vpnManager.selectedCoreType.value.displayName} .conf profile first"
+                    "Import or add a ${targetCore.displayName} .conf profile first"
                 return@launch
             }
             vpnManager.connect(profile)
@@ -885,6 +916,255 @@ class LunaViewModel(application: Application) : AndroidViewModel(application) {
             id = "firefox_default",
             name = "Lina • ${chosen?.name ?: "Auto"}",
             coreType = VpnCoreType.FIREFOX,
+            configContent = cfg
+        )
+    }
+
+    // -------------------- Ursa (TunnelBear Anti-DPI) --------------------
+    private val ursaAppCtx get() = getApplication<android.app.Application>()
+    private val ursaPrefs by lazy { UrsaPrefs(ursaAppCtx) }
+
+    private val _ursaSession = MutableStateFlow(UrsaSessionInfo())
+    val ursaSession: StateFlow<UrsaSessionInfo> = _ursaSession
+
+    private val _ursaAccounts = MutableStateFlow<List<UrsaAccountItem>>(emptyList())
+    val ursaAccounts: StateFlow<List<UrsaAccountItem>> = _ursaAccounts
+
+    private val _ursaServers = MutableStateFlow<List<UrsaServerItem>>(emptyList())
+    val ursaServers: StateFlow<List<UrsaServerItem>> = _ursaServers
+
+    private val _ursaSelectedHost = MutableStateFlow("de.lazerpenguin.com")
+    val ursaSelectedHost: StateFlow<String> = _ursaSelectedHost
+
+    private val _ursaSmartBypass = MutableStateFlow(true)
+    val ursaSmartBypass: StateFlow<Boolean> = _ursaSmartBypass
+
+    private val _ursaFragment = MutableStateFlow(true)
+    val ursaFragment: StateFlow<Boolean> = _ursaFragment
+
+    private val _ursaRelayUrl = MutableStateFlow("")
+    val ursaRelayUrl: StateFlow<String> = _ursaRelayUrl
+
+    private val _ursaAuthBusy = MutableStateFlow(false)
+    val ursaAuthBusy: StateFlow<Boolean> = _ursaAuthBusy
+
+    private val _isPingingUrsa = MutableStateFlow(false)
+    val isPingingUrsa: StateFlow<Boolean> = _isPingingUrsa
+
+    private val _showAddUrsaAccount = MutableStateFlow(false)
+    val showAddUrsaAccount: StateFlow<Boolean> = _showAddUrsaAccount
+
+    val ursaStatusMsg: StateFlow<String> = UrsaVpnService.statusMessage
+
+    fun hasUrsaCore(): Boolean = UrsaVpnService.isNativeBridgePresent()
+
+    init {
+        _ursaSelectedHost.value = ursaPrefs.getSelectedHost()
+        _ursaSmartBypass.value = ursaPrefs.getSmartBypass()
+        _ursaFragment.value = ursaPrefs.getFragment()
+        _ursaRelayUrl.value = ursaPrefs.getRelayUrl()
+        loadUrsaState()
+    }
+
+    fun loadUrsaState() {
+        viewModelScope.launch {
+            val dataDir = ursaAppCtx.filesDir.absolutePath
+            val relay = _ursaRelayUrl.value
+            val session = withContext(Dispatchers.IO) { UrsaVpnService.getSessionInfo(dataDir) }
+            val accounts = withContext(Dispatchers.IO) { UrsaVpnService.getAccounts(dataDir) }
+            _ursaSession.value = session
+            _ursaAccounts.value = accounts
+            if (_ursaServers.value.isEmpty()) {
+                val list = withContext(Dispatchers.IO) { UrsaVpnService.fetchServers(dataDir, relay) }
+                if (list.isNotEmpty()) {
+                    _ursaServers.value = list
+                    if (list.none { it.hostname == _ursaSelectedHost.value }) {
+                        val def = list.first().hostname
+                        _ursaSelectedHost.value = def
+                        ursaPrefs.setSelectedHost(def)
+                    }
+                }
+            }
+        }
+    }
+
+    fun ursaShowAddAccount(show: Boolean) {
+        _showAddUrsaAccount.value = show
+    }
+
+    fun ursaLogin(email: String, password: String, relayUrl: String) {
+        viewModelScope.launch {
+            if (_ursaAuthBusy.value) return@launch
+            _ursaAuthBusy.value = true
+            UrsaVpnService.serviceError.value = null
+            val cleanRelay = relayUrl.trim()
+            ursaPrefs.setRelayUrl(cleanRelay)
+            _ursaRelayUrl.value = cleanRelay
+            val dataDir = ursaAppCtx.filesDir.absolutePath
+            val res = withContext(Dispatchers.IO) {
+                UrsaVpnService.login(dataDir, email.trim(), password, cleanRelay)
+            }
+            res.onSuccess {
+                _ursaSession.value = withContext(Dispatchers.IO) { UrsaVpnService.getSessionInfo(dataDir) }
+                _ursaAccounts.value = withContext(Dispatchers.IO) { UrsaVpnService.getAccounts(dataDir) }
+                val srvs = withContext(Dispatchers.IO) { UrsaVpnService.fetchServers(dataDir, cleanRelay) }
+                if (srvs.isNotEmpty()) _ursaServers.value = srvs
+                _showAddUrsaAccount.value = false
+                _uiMessage.value = "Signed in to Ursa"
+            }.onFailure { err ->
+                val msg = err.message ?: "Ursa sign-in failed"
+                UrsaVpnService.serviceError.value = msg
+                _uiMessage.value = msg
+            }
+            _ursaAuthBusy.value = false
+        }
+    }
+
+    fun ursaSwitchAccount(email: String) {
+        viewModelScope.launch {
+            val dataDir = ursaAppCtx.filesDir.absolutePath
+            withContext(Dispatchers.IO) { UrsaVpnService.switchAccount(dataDir, email) }
+            _ursaSession.value = withContext(Dispatchers.IO) { UrsaVpnService.getSessionInfo(dataDir) }
+            _ursaAccounts.value = withContext(Dispatchers.IO) { UrsaVpnService.getAccounts(dataDir) }
+            if (vpnManager.selectedCoreType.value == VpnCoreType.URSA && vpnManager.vpnState.value == VpnState.CONNECTED) {
+                vpnManager.disconnect()
+                delay(450L)
+                vpnManager.connect(buildUrsaProfile())
+            }
+        }
+    }
+
+    fun ursaRemoveAccount(email: String) {
+        viewModelScope.launch {
+            val dataDir = ursaAppCtx.filesDir.absolutePath
+            val wasActive = _ursaSession.value.email.equals(email, ignoreCase = true)
+            withContext(Dispatchers.IO) { UrsaVpnService.removeAccount(dataDir, email) }
+            val nextSession = withContext(Dispatchers.IO) { UrsaVpnService.getSessionInfo(dataDir) }
+            _ursaSession.value = nextSession
+            _ursaAccounts.value = withContext(Dispatchers.IO) { UrsaVpnService.getAccounts(dataDir) }
+            if (wasActive && !nextSession.loggedIn && vpnManager.selectedCoreType.value == VpnCoreType.URSA && vpnManager.vpnState.value == VpnState.CONNECTED) {
+                vpnManager.disconnect()
+            }
+        }
+    }
+
+    fun ursaLogout() {
+        viewModelScope.launch {
+            if (vpnManager.selectedCoreType.value == VpnCoreType.URSA &&
+                (vpnManager.vpnState.value == VpnState.CONNECTED || vpnManager.vpnState.value == VpnState.CONNECTING)
+            ) {
+                vpnManager.disconnect()
+            }
+            val dataDir = ursaAppCtx.filesDir.absolutePath
+            withContext(Dispatchers.IO) { UrsaVpnService.logout(dataDir) }
+            _ursaSession.value = withContext(Dispatchers.IO) { UrsaVpnService.getSessionInfo(dataDir) }
+            _ursaAccounts.value = withContext(Dispatchers.IO) { UrsaVpnService.getAccounts(dataDir) }
+            _showAddUrsaAccount.value = false
+        }
+    }
+
+    fun ursaRefreshQuota() {
+        viewModelScope.launch {
+            if (_ursaAuthBusy.value) return@launch
+            _ursaAuthBusy.value = true
+            val dataDir = ursaAppCtx.filesDir.absolutePath
+            val res = withContext(Dispatchers.IO) { UrsaVpnService.refreshQuota(dataDir, _ursaRelayUrl.value) }
+            res.onFailure { _uiMessage.value = it.message ?: "Quota refresh failed" }
+            _ursaSession.value = withContext(Dispatchers.IO) { UrsaVpnService.getSessionInfo(dataDir) }
+            _ursaAccounts.value = withContext(Dispatchers.IO) { UrsaVpnService.getAccounts(dataDir) }
+            _ursaAuthBusy.value = false
+        }
+    }
+
+    fun toggleUrsaSmartBypass(enabled: Boolean) {
+        _ursaSmartBypass.value = enabled
+        ursaPrefs.setSmartBypass(enabled)
+        UrsaVpnService.setSmartBypassLive(enabled)
+    }
+
+    fun toggleUrsaFragment(enabled: Boolean) {
+        _ursaFragment.value = enabled
+        ursaPrefs.setFragment(enabled)
+    }
+
+    fun selectUrsaServer(server: UrsaServerItem) {
+        _ursaSelectedHost.value = server.hostname
+        ursaPrefs.setSelectedHost(server.hostname)
+        if (vpnManager.selectedCoreType.value == VpnCoreType.URSA && vpnManager.vpnState.value == VpnState.CONNECTED) {
+            viewModelScope.launch {
+                vpnManager.disconnect()
+                delay(450L)
+                vpnManager.connect(buildUrsaProfile())
+            }
+        }
+    }
+
+    fun refreshUrsaServers() {
+        viewModelScope.launch {
+            val dataDir = ursaAppCtx.filesDir.absolutePath
+            val list = withContext(Dispatchers.IO) { UrsaVpnService.fetchServers(dataDir, _ursaRelayUrl.value) }
+            if (list.isNotEmpty()) _ursaServers.value = list
+        }
+    }
+
+    fun pingUrsaServers() {
+        viewModelScope.launch {
+            if (_isPingingUrsa.value) return@launch
+            _isPingingUrsa.value = true
+            val dataDir = ursaAppCtx.filesDir.absolutePath
+            val list = withContext(Dispatchers.IO) {
+                UrsaVpnService.pingServers(dataDir, _ursaRelayUrl.value, _ursaFragment.value)
+            }
+            if (list.isNotEmpty()) {
+                _ursaServers.value = list.sortedWith(
+                    compareBy<UrsaServerItem> { if (it.reachable && it.pingMs > 0) 0 else 1 }
+                        .thenBy { if (it.pingMs > 0) it.pingMs else Int.MAX_VALUE }
+                )
+            }
+            _isPingingUrsa.value = false
+        }
+    }
+
+    fun autoSelectFastestUrsa() {
+        viewModelScope.launch {
+            if (_isPingingUrsa.value) return@launch
+            _isPingingUrsa.value = true
+            val dataDir = ursaAppCtx.filesDir.absolutePath
+            val list = withContext(Dispatchers.IO) {
+                UrsaVpnService.pingServers(dataDir, _ursaRelayUrl.value, _ursaFragment.value)
+            }
+            if (list.isNotEmpty()) {
+                val sorted = list.sortedWith(
+                    compareBy<UrsaServerItem> { if (it.reachable && it.pingMs > 0) 0 else 1 }
+                        .thenBy { if (it.pingMs > 0) it.pingMs else Int.MAX_VALUE }
+                )
+                _ursaServers.value = sorted
+                val best = sorted.firstOrNull { it.reachable && it.pingMs > 0 }
+                if (best != null) {
+                    _ursaSelectedHost.value = best.hostname
+                    ursaPrefs.setSelectedHost(best.hostname)
+                    _uiMessage.value = "Fastest Ursa node: ${best.name} (${best.pingMs} ms)"
+                } else {
+                    _uiMessage.value = "No reachable Ursa node found right now"
+                }
+            }
+            _isPingingUrsa.value = false
+        }
+    }
+
+    private fun buildUrsaProfile(): VpnProfile {
+        val chosen = _ursaServers.value.firstOrNull { it.hostname == _ursaSelectedHost.value }
+        val cfg = JSONObject().apply {
+            put("host", chosen?.hostname ?: _ursaSelectedHost.value)
+            put("port", chosen?.port ?: 443)
+            put("fragment", _ursaFragment.value)
+            put("smartBypass", _ursaSmartBypass.value)
+            put("relayUrl", _ursaRelayUrl.value)
+        }.toString()
+        return VpnProfile(
+            id = "ursa_default",
+            name = "Ursa \u00B7 ${chosen?.name ?: "Auto"}",
+            coreType = VpnCoreType.URSA,
             configContent = cfg
         )
     }

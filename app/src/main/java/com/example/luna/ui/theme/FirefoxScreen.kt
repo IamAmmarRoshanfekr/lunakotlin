@@ -6,23 +6,63 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,12 +71,14 @@ import androidx.compose.ui.unit.sp
 import com.luna.vpn.core.FirefoxAccountItem
 import com.luna.vpn.core.FirefoxServerItem
 import com.luna.vpn.core.FirefoxSessionInfo
+import com.luna.vpn.core.FirefoxVpnService
 import com.luna.vpn.core.TrafficStats
 import com.luna.vpn.core.VpnState
-import androidx.compose.ui.platform.LocalContext
-import com.luna.vpn.core.FirefoxVpnService
 import com.luna.vpn.data.MtuPrefs
-import com.luna.vpn.ui.theme.*
+import com.luna.vpn.ui.theme.LocalLunaPalette
+import com.luna.vpn.ui.theme.LocalLunaStrings
+import com.luna.vpn.ui.theme.LunaLanguage
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 @Composable
@@ -73,496 +115,588 @@ fun FirefoxVpnPage(
     onPingServers: () -> Unit,
     onRefreshServers: () -> Unit
 ) {
-    LaunchedEffect(Unit) { onLoad() }
-
-    val foxOrange = Color(0xFFFF7139)
-    val foxViolet = Color(0xFF9059FF)
-    val statusColor = when (vpnState) {
-        VpnState.CONNECTED -> LunaGreen
-        VpnState.CONNECTING -> foxOrange
-        VpnState.ERROR -> LunaRed
-        else -> foxViolet
+    // Prevent login-card flash while IO session read completes on cold launch
+    var sessionCheckSettled by remember { mutableStateOf(session.loggedIn) }
+    LaunchedEffect(Unit) {
+        onLoad()
+        delay(350L)
+        sessionCheckSettled = true
+    }
+    LaunchedEffect(session.loggedIn) {
+        if (session.loggedIn) sessionCheckSettled = true
     }
 
+    val ctx = LocalContext.current
+    val palette = LocalLunaPalette.current
+    val ls = LocalLunaStrings.current
+    val accent = palette.linaAccent
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    var linaMtu by remember { mutableIntStateOf(MtuPrefs.getFirefoxMtu(ctx)) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var relayInput by remember(relayUrl) { mutableStateOf(relayUrl) }
-    var captchaAnswer by remember { mutableStateOf("") }
+    var customRelay by remember(relayUrl) { mutableStateOf(relayUrl) }
+    var captchaInput by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
-    var showRelayBox by remember { mutableStateOf(relayUrl.isNotBlank()) }
 
-    val captchaBitmap = remember(captchaImageDataUri) {
-        decodeCaptchaBitmap(captchaImageDataUri)
+    val isConnected = vpnState == VpnState.CONNECTED
+    val isConnecting = vpnState == VpnState.CONNECTING
+    val isDisconnecting = vpnState == VpnState.DISCONNECTING
+    val selectedServer = servers.firstOrNull { it.hostname == selectedHost } ?: servers.firstOrNull()
+    val protoLabel = if (protocol.equals("h3", ignoreCase = true)) "H3 QUIC" else "H2 4x"
+
+    val canToggle = hasCore && !isDisconnecting && (session.loggedIn || isConnected || isConnecting)
+    val activeSubtitle = when {
+        !hasCore -> ls.linaNoCore
+        !session.loggedIn && !sessionCheckSettled -> ls.linaRestoringSession
+        !session.loggedIn -> ls.linaSignInUnlock
+        statusMsg.isNotBlank() -> statusMsg
+        selectedServer != null -> "${countryCodeToFlag(selectedServer.code)} ${selectedServer.name} \u00B7 ${selectedServer.city}"
+        else -> if (ls.lang == LunaLanguage.FARSI) "\u062A\u0648\u0646\u0644 \u067E\u0631\u0633\u0631\u0639\u062A HTTP/2 \u0648 HTTP/3" else "Fastly Edge HTTP/2 & HTTP/3 Tunnel"
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(top = 14.dp, bottom = 28.dp)
-    ) {
-        item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.size(40.dp).clip(CircleShape).background(LunaGlass)
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Lina", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
-                    Text("Mozilla Fastly • 50GB Free Tier", fontSize = 11.sp, color = foxOrange)
-                }
-                if (session.loggedIn) {
-                    IconButton(onClick = onRefreshServers) {
-                        Icon(Icons.Default.Refresh, "Refresh servers", tint = Color.White)
-                    }
-                    IconButton(onClick = { FirefoxVpnService.clearPending2FA(); onShowAddAccount(!showAddAccount) }) {
-                        Icon(Icons.Default.PersonAdd, "Add account", tint = foxOrange)
-                    }
-                }
-            }
-        }
+    val textFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = palette.textPrimary,
+        unfocusedTextColor = palette.textPrimary,
+        focusedBorderColor = accent,
+        unfocusedBorderColor = palette.border,
+        focusedLabelColor = accent,
+        unfocusedLabelColor = palette.textMuted,
+        cursorColor = accent
+    )
 
-        if (!hasCore) {
-            item {
-                Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                        .background(LunaAmber.copy(alpha = 0.14f))
-                        .border(1.dp, LunaAmber.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
-                        .padding(16.dp)
-                ) {
-                    Text(
-                        "Place luna-core.aar in app/libs/ and rebuild to activate Firefox VPN.",
-                        color = LunaAmber,
-                        fontSize = 13.sp
-                    )
-                }
-            }
-        }
+    Box(modifier = Modifier.fillMaxSize()) {
+        LunaAtmosphereCanvas(
+            accentColor = accent,
+            secondaryColor = Color(0xFFFB7185),
+            isConnected = isConnected,
+            isConnecting = isConnecting
+        )
 
-        if (!session.loggedIn || showAddAccount) {
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
-                        .background(LunaGlass)
-                        .border(1.dp, foxOrange.copy(alpha = 0.4f), RoundedCornerShape(24.dp))
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (session.loggedIn) "Add Another Mozilla Account" else "Sign in with Mozilla Account",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp,
-                            color = Color.White,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (session.loggedIn) {
-                            TextButton(onClick = { onShowAddAccount(false) }) {
-                                Text("Close", color = LunaTextMuted)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = topInset + 88.dp,
+                bottom = bottomInset + 28.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Kinetic Solar Turbine Power Centerpiece
+            item(key = "lina_turbine") {
+                LinaPowerTurbine(
+                    vpnState = vpnState,
+                    accentColor = accent,
+                    protocolBadge = protoLabel,
+                    stats = stats,
+                    activeSubtitle = activeSubtitle,
+                    errorText = coreError,
+                    enabled = canToggle,
+                    onToggle = onToggleConnect
+                )
+            }
+
+            // Fuel-Gauge 50 GB Quota & Account Ribbon (when signed in)
+            if (session.loggedIn) {
+                item(key = "lina_quota_accounts") {
+                    LunaGlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(15.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ls.linaAccountQuota,
+                                    color = accent,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 1.2.sp
+                                )
+                                Text(
+                                    text = session.email.ifBlank { ls.signedIn },
+                                    color = palette.textPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.surfaceElevated)
+                                        .border(1.dp, palette.border, CircleShape)
+                                        .clickable(onClick = onRefreshQuota),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Refresh, "Refresh Quota", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(accent.copy(alpha = 0.16f))
+                                        .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
+                                        .clickable {
+                                            FirefoxVpnService.clearPending2FA()
+                                            onShowAddAccount(!showAddAccount)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (showAddAccount) Icons.Default.Close else Icons.Default.Add,
+                                        contentDescription = "Add Account",
+                                        tint = accent,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    if (captchaBitmap != null) {
-                        Text("Mozilla Security Check", fontWeight = FontWeight.SemiBold, color = foxOrange, fontSize = 14.sp)
-                        Image(
-                            bitmap = captchaBitmap.asImageBitmap(),
-                            contentDescription = "CAPTCHA",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(92.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White)
-                        )
-                        OutlinedTextField(
-                            value = captchaAnswer,
-                            onValueChange = { captchaAnswer = it },
-                            label = { Text("Type the letters above") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(
-                            enabled = !authBusy && captchaAnswer.isNotBlank(),
-                            onClick = {
-                                val ans = captchaAnswer
-                                captchaAnswer = ""
-                                onSubmitCaptcha(ans)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = foxOrange),
-                            modifier = Modifier.fillMaxWidth().height(48.dp)
-                        ) {
-                            Text(if (authBusy) "Verifying CAPTCHA…" else "Submit Security Check", fontWeight = FontWeight.Bold)
-                        }
-                    } else if (session.needs2FA) {
-                        OutlinedTextField(
-                            value = otpCode,
-                            onValueChange = { otpCode = it },
-                            label = { Text("6-digit Mozilla Verification Code") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(
-                            enabled = !authBusy && otpCode.isNotBlank(),
-                            onClick = { onVerifyCode(otpCode) },
-                            colors = ButtonDefaults.buttonColors(containerColor = foxOrange),
-                            modifier = Modifier.fillMaxWidth().height(48.dp)
-                        ) {
-                            Text(if (authBusy) "Verifying…" else "Verify & Activate 50GB Tier", fontWeight = FontWeight.Bold)
-                        }
-                TextButton(
-                    onClick = { FirefoxVpnService.clearPending2FA() },
-                    enabled = !authBusy,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Back to Email & Password")
-                }
-                    } else {
-                        OutlinedTextField(
-                            value = email,
-                            onValueChange = { email = it },
-                            label = { Text("Mozilla Email") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = { Text("Password") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        TextButton(onClick = { showRelayBox = !showRelayBox }) {
-                            Text(
-                                if (showRelayBox) "Hide Iran Auth Relay" else "Optional: Iran Auth Relay URL",
-                                color = LunaTextMuted,
-                                fontSize = 12.sp
-                            )
-                        }
-                        if (showRelayBox) {
-                            OutlinedTextField(
-                                value = relayInput,
-                                onValueChange = { relayInput = it },
-                                label = { Text("Cloudflare Worker Relay URL") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        Button(
-                            enabled = !authBusy && hasCore && email.isNotBlank() && password.isNotBlank(),
-                            onClick = { onLogin(email.trim(), password, relayInput.trim()) },
-                            colors = ButtonDefaults.buttonColors(containerColor = foxOrange),
-                            modifier = Modifier.fillMaxWidth().height(48.dp)
-                        ) {
-                            Text(if (authBusy) "Signing in & solving Fastly check…" else "Sign In", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
+                        Spacer(Modifier.height(12.dp))
 
-        if (session.loggedIn) {
-            // Power Orb + Quota Card
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
-                        .background(LunaGlass)
-                        .border(1.dp, statusColor.copy(alpha = 0.5f), RoundedCornerShape(26.dp))
-                        .padding(22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier.size(112.dp).clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    listOf(statusColor.copy(alpha = 0.35f), statusColor.copy(alpha = 0.1f))
-                                )
-                            )
-                            .border(2.5.dp, statusColor, CircleShape)
-                            .clickable { onToggleConnect() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Default.PowerSettingsNew,
-                            "Toggle Firefox VPN",
-                            tint = Color.White,
-                            modifier = Modifier.size(48.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        when (vpnState) {
-                            VpnState.CONNECTED -> "CONNECTED"
-                            VpnState.CONNECTING -> statusMsg.ifBlank { "CONNECTING…" }
-                            VpnState.ERROR -> "ERROR"
-                            else -> "TAP TO CONNECT"
-                        },
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = Color.White
-                    )
-                    Text(session.email, fontSize = 12.sp, color = LunaTextMuted)
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                        Text("↓ ${formatFoxBytes(stats.rxBytes)}", color = LunaCyan, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text("↑ ${formatFoxBytes(stats.txBytes)}", color = LunaGreen, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    }
-                    if (session.quotaLimit > 0L) {
-                        Spacer(Modifier.height(14.dp))
-                        val used = (session.quotaLimit - session.quotaRemaining).coerceAtLeast(0L)
-                        val progress = (used.toFloat() / session.quotaLimit.toFloat()).coerceIn(0f, 1f)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Monthly Quota", fontSize = 11.sp, color = LunaTextMuted)
+                        val ratio = if (session.quotaUnlimited) {
+                            1f
+                        } else if (session.quotaLimit > 0L) {
+                            (session.quotaRemaining.toFloat() / session.quotaLimit.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val quotaText = when {
+                            session.quotaUnlimited -> ls.unlimited
+                            session.quotaLimit > 0L -> "${formatFoxBytes(session.quotaRemaining)} / ${formatFoxBytes(session.quotaLimit)}"
+                            else -> ls.tapRefreshToCheck
+                        }
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(ls.monthlyBandwidth, color = palette.textMuted, fontSize = 11.sp)
                             Text(
-                                "${formatFoxBytes(session.quotaRemaining)} left / ${formatFoxBytes(session.quotaLimit)}",
+                                text = quotaText,
+                                color = if (ratio > 0.2f || session.quotaUnlimited) palette.green else palette.red,
                                 fontSize = 11.sp,
-                                color = foxOrange,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
                             )
                         }
                         Spacer(Modifier.height(6.dp))
                         LinearProgressIndicator(
-                            progress = { 1f - progress },
-                            color = foxOrange,
-                            trackColor = Color.White.copy(alpha = 0.12f),
-                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50))
+                            progress = { ratio },
+                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                            color = if (ratio > 0.2f || session.quotaUnlimited) accent else palette.red,
+                            trackColor = palette.surfaceElevated
+                        )
+
+                        if (accounts.size > 1) {
+                            Spacer(Modifier.height(12.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(accounts, key = { it.email }) { acct ->
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (acct.isActive) accent.copy(alpha = 0.16f) else palette.surfaceElevated)
+                                            .border(1.dp, if (acct.isActive) accent else palette.border, RoundedCornerShape(14.dp))
+                                            .clickable { if (!acct.isActive) onSwitchAccount(acct.email) }
+                                            .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = acct.email.substringBefore("@"),
+                                            color = if (acct.isActive) accent else palette.textPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Remove",
+                                            tint = palette.textMuted,
+                                            modifier = Modifier.size(14.dp).clickable { onRemoveAccount(acct.email) }
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (accounts.size == 1) {
+                            Spacer(Modifier.height(4.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { onRemoveAccount(accounts.first().email) }) {
+                                    Text(ls.signOut, color = palette.red, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sign-In / CAPTCHA / 2FA Card (only shown AFTER session check settles — zero flash!)
+            if ((sessionCheckSettled && !session.loggedIn) || showAddAccount || session.needs2FA || captchaImageDataUri.isNotBlank()) {
+                item(key = "lina_auth_card") {
+                    LunaGlassCard(
+                        cornerRadius = 22.dp,
+                        accentBorder = accent,
+                        contentPadding = PaddingValues(16.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.Lock, null, tint = accent, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = when {
+                                    captchaImageDataUri.isNotBlank() -> ls.securityCaptcha
+                                    session.needs2FA -> ls.emailVerificationCode
+                                    session.loggedIn -> ls.addAnotherAccount
+                                    else -> ls.signInToLina
+                                },
+                                color = palette.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+
+                        when {
+                            captchaImageDataUri.isNotBlank() -> {
+                                val bmp = remember(captchaImageDataUri) { decodeCaptchaBitmap(captchaImageDataUri) }
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp,
+                                        contentDescription = "CAPTCHA",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(14.dp)).background(Color.White)
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                }
+                                OutlinedTextField(
+                                    value = captchaInput,
+                                    onValueChange = { captchaInput = it },
+                                    label = { Text(ls.captchaTextLabel) },
+                                    singleLine = true,
+                                    colors = textFieldColors,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Button(
+                                    onClick = { onSubmitCaptcha(captchaInput.trim()); captchaInput = "" },
+                                    enabled = !authBusy && captchaInput.isNotBlank(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                                ) {
+                                    Text(if (authBusy) ls.verifying else ls.submitCaptcha, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            session.needs2FA -> {
+                                Text(ls.checkInboxCode, color = palette.textSecondary, fontSize = 12.sp)
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = otpCode,
+                                    onValueChange = { otpCode = it },
+                                    label = { Text(ls.sixDigitCode) },
+                                    singleLine = true,
+                                    colors = textFieldColors,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            FirefoxVpnService.clearPending2FA()
+                                            onLoad()
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(1f).height(46.dp)
+                                    ) {
+                                        Text(ls.cancel, color = palette.textSecondary)
+                                    }
+                                    Button(
+                                        onClick = { onVerifyCode(otpCode.trim()); otpCode = "" },
+                                        enabled = !authBusy && otpCode.isNotBlank(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
+                                        modifier = Modifier.weight(1.4f).height(46.dp)
+                                    ) {
+                                        Text(if (authBusy) ls.checking else ls.verifyCode, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            else -> {
+                                OutlinedTextField(
+                                    value = email,
+                                    onValueChange = { email = it },
+                                    label = { Text(ls.accountEmail) },
+                                    singleLine = true,
+                                    colors = textFieldColors,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = password,
+                                    onValueChange = { password = it },
+                                    label = { Text(ls.passwordLabel) },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    colors = textFieldColors,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = customRelay,
+                                    onValueChange = { customRelay = it },
+                                    label = { Text(ls.optionalRelayUrl) },
+                                    singleLine = true,
+                                    colors = textFieldColors,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Button(
+                                    onClick = { onLogin(email.trim(), password, customRelay.trim()) },
+                                    enabled = !authBusy && email.isNotBlank() && password.isNotBlank(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                                ) {
+                                    if (authBusy) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(ls.signingIn, fontWeight = FontWeight.Bold)
+                                    } else {
+                                        Text(ls.signInBtn, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Segmented Transport & Anti-DPI Card
+            item(key = "lina_transport") {
+                LunaGlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(15.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Shield, null, tint = accent, modifier = Modifier.size(18.dp))
+                        Text(ls.transportAntiDpi, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(palette.surfaceElevated)
+                            .border(1.dp, palette.border, RoundedCornerShape(15.dp))
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val isH2 = protocol.equals("h2", ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (isH2) accent else Color.Transparent)
+                                .clickable { onSelectProtocol("h2") }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("HTTP/2 \u00B7 4x Pool", color = if (isH2) Color.White else palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (!isH2) accent else Color.Transparent)
+                                .clickable { onSelectProtocol("h3") }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("HTTP/3 \u00B7 QUIC", color = if (!isH2) Color.White else palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(ls.linaTlsFragTitle, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(ls.linaFragHint, color = palette.textMuted, fontSize = 11.sp)
+                        }
+                        Switch(
+                            checked = fragmentEnabled,
+                            onCheckedChange = onToggleFragment,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = accent,
+                                uncheckedThumbColor = palette.textMuted,
+                                uncheckedTrackColor = palette.surfaceElevated,
+                                uncheckedBorderColor = palette.border
+                            )
                         )
                     }
-                    if (!coreError.isNullOrBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(coreError, fontSize = 12.sp, color = LunaRed)
-                    }
                 }
             }
 
-            // Accounts & Quota Section
-            if (accounts.isNotEmpty()) {
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                            .background(LunaGlass)
-                            .border(1.dp, LunaBorder, RoundedCornerShape(20.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "Mozilla Accounts (${accounts.size})",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = Color.White,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = onRefreshQuota) {
-                                Text("Sync Quota", color = foxOrange, fontSize = 12.sp)
-                            }
-                            TextButton(onClick = { FirefoxVpnService.clearPending2FA(); onShowAddAccount(true) }) {
-                                Text("+ Add", color = LunaCyan, fontSize = 12.sp)
-                            }
-                        }
-                        accounts.forEach { acc ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (acc.isActive) foxOrange.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f))
-                                    .border(
-                                        1.dp,
-                                        if (acc.isActive) foxOrange.copy(alpha = 0.6f) else Color.Transparent,
-                                        RoundedCornerShape(14.dp)
-                                    )
-                                    .clickable { if (!acc.isActive) onSwitchAccount(acc.email) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        acc.email,
-                                        color = Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (acc.isActive) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val quotaText = when {
-                                        acc.quotaUnlimited -> "Unlimited"
-                                        acc.quotaLimit > 0L -> "${formatFoxBytes(acc.quotaRemaining)} / ${formatFoxBytes(acc.quotaLimit)} left"
-                                        else -> "Tap Sync Quota"
-                                    }
-                                    Text(quotaText, color = LunaTextMuted, fontSize = 11.sp)
-                                }
-                                if (acc.isActive) {
-                                    Text("ACTIVE", color = LunaGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                }
-                                IconButton(onClick = { onRemoveAccount(acc.email) }) {
-                                    Icon(Icons.Default.DeleteOutline, "Remove", tint = LunaTextMuted, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Iran Speed Overhaul Card (Smart Bypass + Fastly Clean Edge IP + Live 4x Pool Stats)
-            item {
-                val activeSrv = servers.firstOrNull { it.hostname == selectedHost }
+            // Iran Speed Optimization Card
+            item(key = "lina_iran_speed") {
                 IranSpeedOptimizationCard(
-                    serverHost = selectedHost.ifBlank { "p.m1.fastly-masque.net" },
-                    serverPort = activeSrv?.port ?: 2499,
+                    serverHost = selectedServer?.hostname ?: "p.m1.fastly-masque.net",
+                    serverPort = selectedServer?.port ?: 2499,
                     fragment = fragmentEnabled
                 )
             }
 
-            // Firefox Adjustable MTU Card
-            item {
-                val ctx = LocalContext.current
-                var firefoxMtu by remember { mutableIntStateOf(MtuPrefs.getFirefoxMtu(ctx)) }
+            // Theme-aware MTU Card
+            item(key = "lina_mtu") {
                 MtuSettingCard(
-                    coreLabel = "Lina",
-                    currentMtu = firefoxMtu,
-                    isConnected = vpnState == VpnState.CONNECTED || vpnState == VpnState.CONNECTING,
+                    coreLabel = localizedEngineName("firefox", ls),
+                    currentMtu = linaMtu,
+                    isConnected = isConnected,
                     onMtuChanged = { newMtu ->
-                        firefoxMtu = newMtu
+                        linaMtu = newMtu
                         MtuPrefs.setFirefoxMtu(ctx, newMtu)
                     }
                 )
             }
 
-            // Iran Anti-DPI & Protocol Card
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                        .background(LunaGlass)
-                        .border(1.dp, LunaBorder, RoundedCornerShape(20.dp))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            // Fastly Edge Servers Header + Ping All
+            item(key = "lina_servers_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Iran Anti-DPI Fragmentation", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White)
-                            Text("Splits TLS ClientHello SNI + Firefox uTLS", fontSize = 11.sp, color = LunaTextMuted)
-                        }
-                        Switch(checked = fragmentEnabled, onCheckedChange = onToggleFragment)
+                    Column {
+                        Text(ls.fastlyEdgeNodes, color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.3.sp)
+                        Text("${servers.size} ${ls.globalLocationsWord}", color = palette.textMuted, fontSize = 11.sp)
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = protocol == "h2",
-                            onClick = { onSelectProtocol("h2") },
-                            label = { Text("HTTP/2 (4x Pool)") },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = protocol == "h3",
-                            onClick = { onSelectProtocol("h3") },
-                            label = { Text("HTTP/3 (QUIC)") },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            // Servers Header + Ping Button
-            item {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Mozilla Fastly Servers (${servers.size})",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = Color.White,
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilledTonalButton(
-                        enabled = !isPinging && servers.isNotEmpty(),
+                    Button(
                         onClick = onPingServers,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        enabled = !isPinging && servers.isNotEmpty(),
+                        shape = RoundedCornerShape(13.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = accent.copy(alpha = 0.16f),
+                            contentColor = accent,
+                            disabledContainerColor = palette.surfaceElevated,
+                            disabledContentColor = palette.textMuted
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
                     ) {
                         if (isPinging) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                            CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = accent)
                             Spacer(Modifier.width(6.dp))
-                            Text("Pinging…", fontSize = 12.sp)
+                            Text(ls.pinging, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         } else {
                             Icon(Icons.Default.Speed, null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Ping All", fontSize = 12.sp)
+                            Text(ls.pingAll, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
 
-            items(servers, key = { "${it.code}_${it.hostname}" }) { srv ->
-                val isSelected = srv.hostname == selectedHost
-                Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                        .background(if (isSelected) foxOrange.copy(alpha = 0.16f) else LunaGlass)
-                        .border(1.dp, if (isSelected) foxOrange else LunaBorder, RoundedCornerShape(18.dp))
-                        .clickable { onSelectServer(srv) }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            items(servers, key = { it.hostname }) { srv ->
+                val selected = srv.hostname == selectedHost
+                val pingColor = when {
+                    srv.pingMs <= 0 -> palette.textMuted
+                    srv.pingMs < 180 -> palette.green
+                    srv.pingMs < 380 -> palette.amber
+                    else -> palette.red
+                }
+
+                LunaGlassCard(
+                    cornerRadius = 20.dp,
+                    accentBorder = if (selected) accent else null,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    onClick = { onSelectServer(srv) }
                 ) {
-                    Text(
-                        text = countryCodeToFlag(srv.code),
-                        fontSize = 22.sp,
-                        modifier = Modifier.padding(end = 12.dp)
-                    )
-                    Column(Modifier.weight(1f)) {
-                        Text(srv.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White)
-                        Text(
-                            "${srv.city} • ${srv.hostname}",
-                            fontSize = 11.sp,
-                            color = LunaTextMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (srv.pingMs > 0) {
-                        val pingColor = when {
-                            srv.pingMs < 150 -> LunaGreen
-                            srv.pingMs < 350 -> LunaAmber
-                            else -> LunaRed
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(if (selected) accent.copy(alpha = 0.18f) else palette.surfaceElevated)
+                                .border(1.dp, if (selected) accent.copy(alpha = 0.45f) else palette.border, RoundedCornerShape(13.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = countryCodeToFlag(srv.code), fontSize = 19.sp)
                         }
-                        Text(
-                            "${srv.pingMs} ms",
-                            color = pingColor,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(end = 8.dp)
-                        )
-                    }
-                    if (isSelected) {
-                        Icon(Icons.Default.CheckCircle, null, tint = foxOrange, modifier = Modifier.size(20.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${srv.name} \u00B7 ${srv.city}", color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${srv.hostname}:${srv.port}", color = palette.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+
+                        if (srv.pingMs > 0) {
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(pingColor.copy(alpha = 0.14f)).padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("${srv.pingMs} ms", color = pingColor, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+
+                        if (selected) {
+                            Box(modifier = Modifier.size(22.dp).clip(CircleShape).background(accent), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
+                        }
                     }
                 }
             }
         }
+
+        LunaEngineTopBar(
+            engineId = "firefox",
+            title = localizedEngineName("firefox", ls),
+            subtitle = if (ls.lang == LunaLanguage.FARSI) "\u0633\u0631\u0648\u0631\u0647\u0627\u06CC Fastly \u00B7 $protoLabel" else "Fastly Edge \u00B7 $protoLabel",
+            accentColor = accent,
+            onBack = onBack,
+            actions = {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(palette.surfaceElevated)
+                        .border(1.dp, palette.border, CircleShape)
+                        .clickable(onClick = onRefreshServers),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Refresh, "Refresh Servers", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                }
+            },
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
     }
 }
 
-private fun decodeCaptchaBitmap(dataUri: String): android.graphics.Bitmap? {
-    if (dataUri.isBlank()) return null
-    return try {
-        val base64Part = dataUri.substringAfter(",", dataUri)
-        val bytes = Base64.decode(base64Part, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-    } catch (_: Exception) {
-        null
-    }
+private fun decodeCaptchaBitmap(dataUri: String) = try {
+    val clean = dataUri.substringAfter("base64,", dataUri)
+    val bytes = Base64.decode(clean, Base64.DEFAULT)
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+} catch (_: Throwable) {
+    null
 }
 
 private fun countryCodeToFlag(code: String): String {
-    val cc = code.trim().uppercase(Locale.US)
-    if (cc.length != 2 || cc[0] !in 'A'..'Z' || cc[1] !in 'A'..'Z') return "🌐"
-    val first = Character.codePointAt(cc, 0) - 0x41 + 0x1F1E6
-    val second = Character.codePointAt(cc, 1) - 0x41 + 0x1F1E6
-    return String(Character.toChars(first)) + String(Character.toChars(second))
+    val c = code.trim().uppercase(Locale.US)
+    if (c.length != 2 || !c[0].isLetter() || !c[1].isLetter()) return "\uD83C\uDF10"
+    val first = Character.toChars(0x1F1E6 + (c[0] - 'A'))
+    val second = Character.toChars(0x1F1E6 + (c[1] - 'A'))
+    return String(first) + String(second)
 }
 
 private fun formatFoxBytes(bytes: Long): String {
-    if (bytes < 1024) return "${bytes}B"
+    if (bytes <= 0L) return "0 B"
     val kb = bytes / 1024.0
-    if (kb < 1024) return String.format(Locale.US, "%.1fK", kb)
+    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
     val mb = kb / 1024.0
-    if (mb < 1024) return String.format(Locale.US, "%.1fM", mb)
-    return String.format(Locale.US, "%.1fG", mb / 1024.0)
+    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(Locale.US, "%.2f GB", gb)
 }

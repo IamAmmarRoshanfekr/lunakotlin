@@ -2,24 +2,34 @@ package com.luna.vpn
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import com.luna.vpn.core.EXTRA_OPEN_CORE
+import com.luna.vpn.core.VpnCoreType
 import com.luna.vpn.core.VpnState
 import com.luna.vpn.ui.LunaScreen
 import com.luna.vpn.ui.LunaViewModel
 import com.luna.vpn.ui.theme.LunaTheme
-import android.provider.OpenableColumns
-import com.luna.vpn.core.VpnCoreType
+import com.luna.vpn.ui.theme.LunaUiPrefs
+
 class MainActivity : ComponentActivity() {
 
     private val viewModel: LunaViewModel by viewModels()
+    private var pendingOpenCore by mutableStateOf<VpnCoreType?>(null)
 
     private val vpnPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -44,11 +54,10 @@ class MainActivity : ComponentActivity() {
                 val displayName = resolveDisplayName(uri) ?: "Imported Config"
                 val profileName = displayName.substringBeforeLast('.').ifBlank { displayName }
 
-                // Auto-route WireGuard .conf files to WireGuard even if another core is selected
                 val looksLikeWireGuard =
                     displayName.endsWith(".conf", ignoreCase = true) ||
-                            (content.contains("[Interface]", ignoreCase = true) &&
-                                    content.contains("[Peer]", ignoreCase = true))
+                        (content.contains("[Interface]", ignoreCase = true) &&
+                            content.contains("[Peer]", ignoreCase = true))
 
                 val targetCore = if (looksLikeWireGuard) {
                     VpnCoreType.WIREGUARD
@@ -65,6 +74,11 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private fun extractOpenCore(intent: Intent?): VpnCoreType? {
+        val raw = intent?.getStringExtra(EXTRA_OPEN_CORE) ?: return null
+        return runCatching { VpnCoreType.valueOf(raw) }.getOrNull()
+    }
+
     private fun resolveDisplayName(uri: android.net.Uri): String? {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { cursor ->
@@ -76,8 +90,21 @@ class MainActivity : ComponentActivity() {
         return uri.lastPathSegment?.substringAfterLast('/')
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractOpenCore(intent)?.let { pendingOpenCore = it }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingOpenCore = extractOpenCore(intent)
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -90,11 +117,25 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            LunaTheme {
+            var themeMode by remember { mutableStateOf(LunaUiPrefs.getThemeMode(this)) }
+            var language by remember { mutableStateOf(LunaUiPrefs.getLanguage(this)) }
+            LunaTheme(themeMode = themeMode, language = language) {
                 LunaScreen(
                     viewModel = viewModel,
                     onRequestConnect = { handleConnectClick() },
-                    onPickConfigFile = { configFilePickerLauncher.launch(arrayOf("*/*")) }
+                    onPickConfigFile = { configFilePickerLauncher.launch(arrayOf("*/*")) },
+                    themeMode = themeMode,
+                    onSelectTheme = { mode ->
+                        themeMode = mode
+                        LunaUiPrefs.setThemeMode(this, mode)
+                    },
+                    language = language,
+                    onSelectLanguage = { lang ->
+                        language = lang
+                        LunaUiPrefs.setLanguage(this, lang)
+                    },
+                    openCoreRequest = pendingOpenCore,
+                    onConsumeOpenCore = { pendingOpenCore = null }
                 )
             }
         }
